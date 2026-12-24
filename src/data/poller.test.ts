@@ -109,22 +109,33 @@ describe('createPoller', () => {
     expect(poll).toHaveBeenCalledTimes(2);
   });
 
-  it('lets queued work ask whether it is still wanted', async () => {
-    let wanted: () => boolean = () => false;
-    const poll = vi.fn(async (stillWanted: () => boolean) => {
-      wanted = stillWanted;
+  it.each([
+    ['hiding', () => setVisible(false)],
+    ['switching off', () => poller.setEnabled(false)],
+    ['disposal', () => poller.dispose()],
+  ])('aborts the running poll on %s', async (_name, cancel) => {
+    let running: AbortSignal | undefined;
+    const poll = vi.fn((signal: AbortSignal) => {
+      running = signal;
+      return new Promise<void>(() => {});
     });
     start(poll);
     await tick(30 * SEC);
-    expect(wanted()).toBe(true);
+    expect(running?.aborted).toBe(false);
+    cancel();
+    expect(running?.aborted).toBe(true);
+  });
+
+  it('resumes at once when a cancelled poll ends after the page is back', async () => {
+    let finish: (value: 'skipped') => void = () => {};
+    const poll = vi.fn(() => new Promise<'skipped'>((resolve) => (finish = resolve)));
+    start(poll);
+    await tick(31 * SEC);
     setVisible(false);
-    expect(wanted()).toBe(false);
     setVisible(true);
-    poller.setEnabled(false);
-    expect(wanted()).toBe(false);
-    poller.setEnabled(true);
-    poller.dispose();
-    expect(wanted()).toBe(false);
+    finish('skipped');
+    await tick(0);
+    expect(poll).toHaveBeenCalledTimes(2);
   });
 
   it('does not count a skipped poll as fresh data or as a recovery', async () => {

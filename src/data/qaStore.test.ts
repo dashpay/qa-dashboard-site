@@ -501,13 +501,113 @@ describe('queued automatic polls', () => {
     chain.queries = [];
     const manual = store.reconcile();
     await vi.waitFor(() => expect(chain.queries.some(isSessionRead)).toBe(true));
-    let visible = true;
-    const automatic = store.poll(() => visible);
-    visible = false;
+    const hidden = new AbortController();
+    const automatic = store.poll(hidden.signal);
+    hidden.abort();
     held = false;
     gate.release();
     await manual;
     await expect(automatic).resolves.toBe('skipped');
     expect(chain.queries.filter(isSessionRead)).toHaveLength(1);
+  });
+});
+
+describe('cancelled automatic polls', () => {
+  /** A held read of the given kind, so that a poll can be cancelled inside it. */
+  function holding(match: (q: Query) => boolean) {
+    const gate = deferred();
+    let held = true;
+    chain.gate = (q) => (held && match(q) ? gate.promise : undefined);
+    return () => {
+      held = false;
+      gate.release();
+    };
+  }
+
+  it('leave freshness alone and publish nothing', async () => {
+    const store = newStore();
+    await store.load();
+    at(1);
+    chain.docs.testSession = [sessionDoc('s1', 'alice', 1)];
+    const release = holding((q) => q.documentTypeName === 'testSession');
+    const hidden = new AbortController();
+    chain.queries = [];
+    const poll = store.poll(hidden.signal);
+    await vi.waitFor(() => expect(chain.queries).toHaveLength(1));
+    hidden.abort();
+    await expect(poll).resolves.toBe('skipped');
+    release();
+    expect(chain.queries).toHaveLength(1);
+    expect(store.getState().sessions).toHaveLength(0);
+    expect(store.getState().updatedAt).toBe(NOON);
+    expect(store.getState().refreshFailed).toBe(false);
+  });
+
+  it('leave a due full scan still due', async () => {
+    const store = newStore();
+    await store.load();
+    at(61);
+    const release = holding(isFullScan);
+    const hidden = new AbortController();
+    chain.queries = [];
+    const poll = store.poll(hidden.signal);
+    await vi.waitFor(() => expect(chain.queries.some(isFullScan)).toBe(true));
+    hidden.abort();
+    await expect(poll).resolves.toBe('skipped');
+    release();
+    chain.queries = [];
+    await store.poll();
+    expect(chain.queries.some(isFullScan)).toBe(true);
+  });
+
+  it('still remember a writer whose read they cancelled', async () => {
+    const store = newStore();
+    await store.load();
+    chain.docs.admin.push(adminDoc('bob'));
+    at(5);
+    const release = holding((q) => isOwnerRead(q) && q.where?.[0][2] === 'bob');
+    const hidden = new AbortController();
+    const poll = store.poll(hidden.signal);
+    await vi.waitFor(() => expect(ownerQueries('bob')).toHaveLength(1));
+    hidden.abort();
+    await poll;
+    release();
+    chain.docs.admin = [adminDoc('alice')];
+    chain.docs.testRun.push(runDoc('bob-run', 'bob', 4));
+    at(11);
+    await store.poll();
+    expect(ids(store)).toContain('bob-run');
+  });
+});
+
+describe('a row refresh that outlives its lookups', () => {
+  const rowRead = (q: Query) => q.where?.[0][0] === 'app';
+
+  async function heldRowRefresh(change: () => void) {
+    const store = newStore();
+    await store.load();
+    chain.docs.testRun.push(runDoc('row-only', 'alice', 0));
+    const gate = deferred();
+    chain.gate = (q) => (rowRead(q) ? gate.promise : undefined);
+    const row = store.refreshTest('A-1', 'AppX');
+    await vi.waitFor(() => expect(chain.queries.some(rowRead)).toBe(true));
+    // From here on only the held response still carries that run.
+    chain.docs.testRun.pop();
+    change();
+    await store.reconcile();
+    gate.release();
+    await row;
+    return ids(store);
+  }
+
+  it('is dropped when the lookups were replaced meanwhile', async () => {
+    const after = await heldRowRefresh(() => {
+      chain.docs.app.push(fakeDoc('app1', 'root', { code: 1, name: 'AppY' }, 1));
+    });
+    expect(after).toEqual(['r0']);
+  });
+
+  it('is kept when a full scan found the same lookups', async () => {
+    expect(await heldRowRefresh(() => {})).toEqual(['r0', 'row-only']);
   });
 });

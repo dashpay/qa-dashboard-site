@@ -61,8 +61,9 @@ export interface QaStore {
   getState: () => QaState;
   subscribe: (listener: () => void) => () => void;
   load: () => Promise<void>;
-  /** Resolves to 'skipped' when `stillWanted` says no once its turn comes. */
-  poll: (stillWanted?: () => boolean) => Promise<void | 'skipped'>;
+  /** An automatic poll passes `cancel`; once it aborts, the poll reads nothing
+   *  more and resolves to 'skipped'. */
+  poll: (cancel?: AbortSignal) => Promise<void | 'skipped'>;
   /** Full scan of all runs and the catalog; resolves to the number of new runs. */
   reconcile: () => Promise<number>;
   refreshTest: (testId: string, app?: string) => Promise<void>;
@@ -103,8 +104,13 @@ const INITIAL: QaState = {
   refreshFailed: false,
 };
 
-/** Keep every code already known, so a failed lookup read cannot lose names. */
+/** Keep every code already known, so a failed lookup read cannot lose names.
+ *  The same object comes back when nothing changed. */
 function mergeLookups(prev: Lookups, next: Lookups): Lookups {
+  const changed = (['tier', 'category', 'app'] as const).some((kind) =>
+    [...next[kind]].some(([code, name]) => prev[kind].get(code) !== name),
+  );
+  if (!changed) return prev;
   const merge = (a: Map<string, string>, b: Map<string, string>) => new Map([...a, ...b]);
   return {
     tier: merge(prev.tier, next.tier),
@@ -148,7 +154,7 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
 
   /** Every run and the catalog again. Resolves to whether all of it arrived. */
   async function fullScan(signal: AbortSignal): Promise<boolean> {
-    lastScanAt = now();
+    const startedAt = now();
     const fresh = await source.fetchLookups(signal);
     if (signal.aborted) return true;
     lookups = mergeLookups(lookups, fresh);
@@ -158,7 +164,9 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
       source.fetchCases(lookups, signal),
       source.supportsSessions(signal),
     ]);
+    // A cancelled scan does not count: it stays due.
     if (signal.aborted) return true;
+    lastScanAt = startedAt;
 
     const complete = scan.status === 'fulfilled' && scan.value.complete;
     update({
@@ -232,6 +240,10 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
       watermark: firstScanAt,
       fetched: false,
     };
+    const setCoverage = (coverage: Coverage) =>
+      update({ coverage: new Map(state.coverage).set(owner, coverage) });
+    // Known from here on, even if this read is cancelled.
+    if (!state.coverage.has(owner)) setCoverage(known);
     const starts = sessions
       .filter((s) => s.ownerId === owner && s.startedAt !== undefined)
       .map((s) => s.startedAt!);
@@ -241,8 +253,6 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
         ? Math.min(oldest, known.watermark)
         : known.watermark;
 
-    const setCoverage = (coverage: Coverage) =>
-      update({ coverage: new Map(state.coverage).set(owner, coverage) });
     try {
       const read = await source.fetchRunsByOwner(owner, from, lookups, signal);
       if (signal.aborted) return true;
@@ -250,7 +260,6 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
       setCoverage({ from: Math.min(known.from, from), watermark: read.provenAt, fetched: true });
       return true;
     } catch {
-      if (!signal.aborted) setCoverage(known);
       return false;
     }
   }
@@ -345,21 +354,26 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
       }
     },
 
-    poll(stillWanted = () => true) {
-      const { signal } = lifetime;
+    poll(cancel) {
+      const generation = lifetime.signal;
+      // Ends with the generation, and for an automatic poll also with `cancel`.
+      const signal = cancel ? AbortSignal.any([generation, cancel]) : generation;
+      const ended = () => (generation.aborted ? undefined : ('skipped' as const));
       return exclusive(async () => {
-        if (signal.aborted || state.status !== 'ready') return;
-        // It may have waited behind other work since it was asked for.
-        if (!stillWanted()) return 'skipped';
+        if (generation.aborted || state.status !== 'ready') return;
+        // It may have been cancelled while waiting behind other work.
+        if (signal.aborted) return ended();
         try {
           const due = scanFailed || now() - lastScanAt >= RECONCILE_INTERVAL_MS;
           const scanOk = due ? await fullScan(signal) : true;
-          if (signal.aborted) return;
+          if (signal.aborted) return ended();
           const ok = (await sync(signal)) && scanOk;
+          if (signal.aborted) return ended();
           settle(signal, ok);
-          if (!ok && !signal.aborted) throw new Error('Refresh failed');
+          if (!ok) throw new Error('Refresh failed');
         } catch (err) {
-          if (!signal.aborted) throw err;
+          if (signal.aborted) return ended();
+          throw err;
         }
       });
     },
@@ -385,9 +399,12 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
     async refreshTest(testId, app) {
       const { signal } = lifetime;
       if (signal.aborted || state.status !== 'ready') return;
+      const used = lookups;
       try {
-        const incoming = await source.fetchRunsForTest(testId, lookups, app, signal);
-        if (!signal.aborted) addRuns(incoming);
+        const incoming = await source.fetchRunsForTest(testId, used, app, signal);
+        // Runs named with lookups since replaced would overwrite the newer
+        // names; the scan that replaced them has read the runs itself.
+        if (!signal.aborted && used === lookups) addRuns(incoming);
       } catch (err) {
         if (!signal.aborted) throw err;
       }

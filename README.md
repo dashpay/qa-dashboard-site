@@ -148,6 +148,8 @@ recorder's runs since that recorder's own watermark. Failures back off to 60, 12
 and 300 s and keep the data already shown. Once an hour, and on **Refresh**, it
 scans all runs and the test catalog again. Runs are only ever added, never
 removed. **Auto-refresh** can be switched off; the choice is remembered.
+Hiding the page or switching it off also cancels an automatic poll that is still
+reading or waiting for its turn; a manual refresh carries on.
 
 All reads share a budget of 100 requests a minute, under the gateway's limit of
 150; a larger scan takes longer rather than being cut short. A document or

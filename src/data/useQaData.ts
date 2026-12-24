@@ -99,7 +99,7 @@ export function useQaData(config: AppConfig | null): UseQaDataResult {
   useEffect(() => {
     if (!store || !ready) return;
     const poller = createPoller({
-      poll: (stillWanted) => store.poll(stillWanted),
+      poll: (cancelled) => store.poll(cancelled),
       isVisible: () => document.visibilityState === 'visible',
     });
     pollerRef.current = poller;
