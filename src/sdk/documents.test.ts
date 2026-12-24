@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CONFIG, createFakeChain, fakeDoc } from '../test/fakeChain';
 import {
   fetchAdmins,
+  fetchLookups,
   fetchRunsByOwner,
+  fetchRunsForTest,
+  resolveOwnerNames,
   fetchSessions,
   fetchTestCases,
   scanTestRuns,
@@ -11,6 +14,8 @@ import {
 
 let chain = createFakeChain(0);
 vi.mock('./client', () => ({ getConnectedSdk: async () => chain.sdk }));
+// The budget has its own tests; here it would only slow the large scans down.
+vi.mock('./pacer', () => ({ gatewayPacer: { admit: async (s?: AbortSignal) => s?.throwIfAborted() } }));
 
 const NOW = 1_800_000_000_000;
 const HOUR = 3_600_000;
@@ -56,6 +61,57 @@ describe('full scans have no cap', () => {
     const scan = await scanTestRuns(CONFIG);
     expect(scan.runs).toHaveLength(100);
     expect(scan.complete).toBe(false);
+  });
+});
+
+describe('unusable proofs', () => {
+  const noTime = () => ({ timeMs: undefined as never });
+
+  it('fails a writer read whose proof has no block time', async () => {
+    chain.docs.testRun = [runDoc('a', 'o', 100)];
+    chain.proof = noTime;
+    await expect(fetchRunsByOwner(CONFIG, 'o', 0)).rejects.toThrow(/block time/i);
+  });
+
+  it('fails a session read whose proof has no block time', async () => {
+    chain.proof = noTime;
+    await expect(fetchSessions(CONFIG)).rejects.toThrow(/block time/i);
+  });
+
+  it('fails a session read whose proof has no height', async () => {
+    chain.proof = () => ({ height: undefined as never });
+    await expect(fetchSessions(CONFIG)).rejects.toThrow(/height/i);
+  });
+
+  it('returns the height a session read was made at', async () => {
+    expect((await fetchSessions(CONFIG)).height).toBe(100n);
+  });
+});
+
+describe('cancellation', () => {
+  it('does not fall back to a full scan when a row read is aborted', async () => {
+    chain.docs.testRun = [runDoc('a', 'o', 1)];
+    const lookups = { app: new Map([['0', 'AppX']]), tier: new Map(), category: new Map() };
+    const controller = new AbortController();
+    chain.gate = () => {
+      controller.abort();
+      return undefined;
+    };
+    await expect(
+      fetchRunsForTest(CONFIG, 'A', lookups, 'AppX', { signal: controller.signal }),
+    ).rejects.toThrow(/abort/i);
+    expect(chain.queries).toHaveLength(1);
+  });
+
+  it('does not turn an aborted lookup into an empty one', async () => {
+    await expect(fetchLookups(CONFIG, { signal: AbortSignal.abort() })).rejects.toThrow(/abort/i);
+    expect(chain.queries).toHaveLength(0);
+  });
+
+  it('stops name lookups that are aborted', async () => {
+    const read = { signal: AbortSignal.abort() };
+    await expect(resolveOwnerNames(CONFIG, ['a', 'b'], read)).rejects.toThrow(/abort/i);
+    expect(chain.dispatched).toHaveLength(0);
   });
 });
 

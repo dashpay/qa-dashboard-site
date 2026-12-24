@@ -39,12 +39,74 @@ describe('scanPages', () => {
     expect(scan.error?.message).toBe('boom');
   });
 
-  it('pages past a row that carries no document', async () => {
-    const { fetch } = pages(150, (call, page) =>
-      call === 1 ? { ...page, entries: page.entries.map((e, i) => (i === 99 ? [e[0], undefined] : e)) } : page,
+  it('rejects a page with a missing document, keeping the pages before it', async () => {
+    const { fetch } = pages(250, (call, page) =>
+      call === 2 ? { ...page, entries: page.entries.map((e, i) => (i === 7 ? [e[0], undefined] : e)) } : page,
     );
     const scan = await scanPages(fetch);
-    expect(scan.documents).toHaveLength(149);
+    expect(scan.complete).toBe(false);
+    expect(scan.documents).toHaveLength(100);
+    expect(scan.error?.message).toMatch(/missing document/i);
+  });
+
+  it('does not take a one-row page without its document for an empty result', async () => {
+    const scan = await scanPages(async () => ({ entries: [['S', undefined]], height: 1n, timeMs: 5 }));
+    expect(scan.complete).toBe(false);
+    expect(scan.provenAt).toBeUndefined();
+  });
+
+  it('stops when the cursor does not advance, keeping each document once', async () => {
+    const first = await pages(100).fetch();
+    let calls = 0;
+    const scan = await scanPages(async () => {
+      if (++calls > 4) throw new Error('kept fetching');
+      return first;
+    });
+    expect(calls).toBe(2);
+    expect(scan.complete).toBe(false);
+    expect(scan.documents).toHaveLength(100);
+    expect(scan.error?.message).toMatch(/cursor/i);
+  });
+
+  it('stops when the cursor returns to an earlier one', async () => {
+    const source = pages(200);
+    const [a, b] = [await source.fetch(), await source.fetch('d99')];
+    let calls = 0;
+    const scan = await scanPages(async () => {
+      if (++calls > 6) throw new Error('kept fetching');
+      return calls % 2 === 1 ? a : b;
+    });
+    expect(calls).toBe(3);
+    expect(scan.documents).toHaveLength(200);
+    expect(scan.error?.message).toMatch(/cursor/i);
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY])(
+    'rejects a page whose proof time is %s',
+    async (timeMs) => {
+      const { fetch } = pages(250, (call, page) => (call === 2 ? { ...page, timeMs } : page));
+      const scan = await scanPages(fetch);
+      expect(scan.complete).toBe(false);
+      expect(scan.documents).toHaveLength(100);
+      expect(Number.isFinite(scan.provenAt)).toBe(true);
+    },
+  );
+});
+
+describe('cancelled scans', () => {
+  it.each([
+    ['scanPages', scanPages],
+    ['scanAtOneHeight', scanAtOneHeight],
+  ])('%s asks for no further page once aborted', async (_name, scan) => {
+    const controller = new AbortController();
+    const source = pages(350);
+    const fetch = async (startAfter?: string) => {
+      const page = await source.fetch(startAfter);
+      controller.abort();
+      return page;
+    };
+    await expect(scan(fetch, { signal: controller.signal })).rejects.toThrow(/abort/i);
+    expect(source.calls).toHaveLength(1);
   });
 });
 
@@ -74,6 +136,24 @@ describe('scanAtOneHeight', () => {
     );
     expect((await scanAtOneHeight(fetch)).documents).toHaveLength(150);
     expect(calls).toHaveLength(4);
+  });
+
+  it('rejects a mutable read without a proof height, within five attempts', async () => {
+    const { fetch, calls } = pages(50, (_call, page) => ({ ...page, height: undefined as never }));
+    await expect(scanAtOneHeight(fetch)).rejects.toThrow(/height/i);
+    expect(calls).toHaveLength(5);
+  });
+
+  it('restarts a mutable read after a page with a missing document', async () => {
+    const { fetch, calls } = pages(150, (call, page) =>
+      call === 2 ? { ...page, entries: [['x', undefined]] } : page,
+    );
+    expect((await scanAtOneHeight(fetch)).documents).toHaveLength(150);
+    expect(calls).toHaveLength(4);
+  });
+
+  it('reports the height the read was made at', async () => {
+    expect((await scanAtOneHeight(pages(150).fetch)).height).toBe(7n);
   });
 
   it('gives up after 5 tries', async () => {

@@ -9,7 +9,7 @@ import {
   isDemoContract,
 } from '../data/demo';
 import { getConnectedSdk } from './client';
-import { withDeadline } from './deadline';
+import { withDeadline, type ReadOptions } from './deadline';
 import {
   normalizeTestCase,
   normalizeTestRun,
@@ -43,22 +43,27 @@ interface DocumentsQuery {
 async function pagesOf(
   config: AppConfig,
   base: Omit<DocumentsQuery, 'limit' | 'startAfter'>,
+  read: ReadOptions,
 ): Promise<PageFetcher> {
+  read.signal?.throwIfAborted();
   const sdk = await getConnectedSdk(config);
   return async (startAfter) => {
     const query: DocumentsQuery = { ...base, limit: PAGE_LIMIT };
     if (startAfter) query.startAfter = startAfter;
     // The facade types the query loosely; cast at this single boundary.
-    const result = (await withDeadline(() =>
-      sdk.documents.queryWithProof(query as never),
+    const result = (await withDeadline(
+      () => sdk.documents.queryWithProof(query as never),
+      read,
     )) as unknown as {
       data: Map<string, RawDocument | undefined>;
-      metadata: { height: bigint; timeMs: bigint };
+      metadata: { height?: bigint; timeMs?: bigint };
     };
+    const { height, timeMs } = result.metadata;
     return {
       entries: [...result.data.entries()].map(([id, doc]) => [String(id), doc]),
-      height: result.metadata.height,
-      timeMs: Number(result.metadata.timeMs),
+      height: height ?? undefined,
+      // `Number(undefined)` would be a time too; an absent one must fail the page.
+      timeMs: timeMs == null ? Number.NaN : Number(timeMs),
     };
   };
 }
@@ -67,8 +72,9 @@ async function pagesOf(
 async function queryAll(
   config: AppConfig,
   base: Omit<DocumentsQuery, 'limit' | 'startAfter'>,
+  read: ReadOptions,
 ): Promise<Array<[string, RawDocument]>> {
-  return (await scanAll(await pagesOf(config, base))).documents;
+  return (await scanAll(await pagesOf(config, base, read), read)).documents;
 }
 
 /**
@@ -77,9 +83,13 @@ async function queryAll(
  * integer FK. Tolerant: a contract without a given lookup type yields an empty
  * map and values pass through unresolved.
  */
-async function fetchLookupMap(config: AppConfig, documentTypeName: string): Promise<Map<string, string>> {
+async function fetchLookupMap(
+  config: AppConfig,
+  documentTypeName: string,
+  read: ReadOptions,
+): Promise<Map<string, string>> {
   try {
-    const raw = await queryAll(config, { dataContractId: config.contractId, documentTypeName });
+    const raw = await queryAll(config, { dataContractId: config.contractId, documentTypeName }, read);
     const map = new Map<string, string>();
     for (const [, doc] of raw) {
       const props = doc.properties ?? {};
@@ -89,6 +99,7 @@ async function fetchLookupMap(config: AppConfig, documentTypeName: string): Prom
     }
     return map;
   } catch {
+    read.signal?.throwIfAborted();
     return new Map();
   }
 }
@@ -101,6 +112,7 @@ async function fetchLookupMap(config: AppConfig, documentTypeName: string): Prom
 export async function resolveOwnerNames(
   config: AppConfig,
   ownerIds: string[],
+  read: ReadOptions = {},
 ): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   if (isDemoContract(config.contractId) || ownerIds.length === 0) return out;
@@ -108,9 +120,10 @@ export async function resolveOwnerNames(
   await Promise.all(
     ownerIds.map(async (id) => {
       try {
-        const name = await sdk.dpns.username(id);
+        const name = await withDeadline(() => sdk.dpns.username(id), read);
         if (name) out.set(id, name);
       } catch {
+        read.signal?.throwIfAborted();
         // no name / lookup failed — caller falls back to an id prefix
       }
     }),
@@ -118,23 +131,28 @@ export async function resolveOwnerNames(
   return out;
 }
 
-export async function fetchLookups(config: AppConfig): Promise<Lookups> {
+export async function fetchLookups(config: AppConfig, read: ReadOptions = {}): Promise<Lookups> {
   if (isDemoContract(config.contractId)) return emptyLookups();
   const [tier, category, app] = await Promise.all([
-    fetchLookupMap(config, 'tier'),
-    fetchLookupMap(config, 'category'),
-    fetchLookupMap(config, 'app'),
+    fetchLookupMap(config, 'tier', read),
+    fetchLookupMap(config, 'category', read),
+    fetchLookupMap(config, 'app', read),
   ]);
   return { tier, category, app };
 }
 
 /** Fetch all `testCase` documents (resolving lookup FKs when provided). */
-export async function fetchTestCases(config: AppConfig, lookups?: Lookups): Promise<TestCase[]> {
+export async function fetchTestCases(
+  config: AppConfig,
+  lookups?: Lookups,
+  read: ReadOptions = {},
+): Promise<TestCase[]> {
   if (isDemoContract(config.contractId)) return DEMO_CASES;
-  const raw = await queryAll(config, {
-    dataContractId: config.contractId,
-    documentTypeName: config.testCaseDocumentType,
-  });
+  const raw = await queryAll(
+    config,
+    { dataContractId: config.contractId, documentTypeName: config.testCaseDocumentType },
+    read,
+  );
   return raw
     .map(([id, doc]) => normalizeTestCase(id, doc, lookups))
     .filter((c): c is TestCase => c !== null);
@@ -158,6 +176,8 @@ export interface SessionRead {
   sessions: TestSession[];
   /** Block time of the read: the "now" leases are judged by. */
   chainNow: number;
+  /** Block height every page of the read was made at. */
+  height: bigint;
 }
 
 function toRuns(raw: Array<[string, RawDocument]>, lookups?: Lookups): TestRun[] {
@@ -174,15 +194,21 @@ function toRuns(raw: Array<[string, RawDocument]>, lookups?: Lookups): TestRun[]
  * We page through every run (primary-key order) and sort client-side. The scan
  * has no cap: any limit would drop arbitrary runs, not the oldest ones.
  */
-export async function scanTestRuns(config: AppConfig, lookups?: Lookups): Promise<RunScan> {
+export async function scanTestRuns(
+  config: AppConfig,
+  lookups?: Lookups,
+  read: ReadOptions = {},
+): Promise<RunScan> {
   if (isDemoContract(config.contractId)) {
     return { runs: newestFirst(demoRuns(demoTime())), provenAt: Date.now(), complete: true };
   }
   const scan = await scanPages(
-    await pagesOf(config, {
-      dataContractId: config.contractId,
-      documentTypeName: config.testRunDocumentType,
-    }),
+    await pagesOf(
+      config,
+      { dataContractId: config.contractId, documentTypeName: config.testRunDocumentType },
+      read,
+    ),
+    read,
   );
   return {
     runs: newestFirst(toRuns(scan.documents, lookups)),
@@ -198,6 +224,7 @@ export async function fetchRunsByOwner(
   owner: string,
   from: number,
   lookups?: Lookups,
+  read: ReadOptions = {},
 ): Promise<OwnerRuns> {
   if (isDemoContract(config.contractId)) {
     return {
@@ -206,25 +233,34 @@ export async function fetchRunsByOwner(
     };
   }
   const scan = await scanAll(
-    await pagesOf(config, {
-      dataContractId: config.contractId,
-      documentTypeName: config.testRunDocumentType,
-      where: [
-        ['$ownerId', '==', owner],
-        ['$createdAt', '>=', from],
-      ],
-      orderBy: [['$createdAt', 'asc']],
-    }),
+    await pagesOf(
+      config,
+      {
+        dataContractId: config.contractId,
+        documentTypeName: config.testRunDocumentType,
+        where: [
+          ['$ownerId', '==', owner],
+          ['$createdAt', '>=', from],
+        ],
+        orderBy: [['$createdAt', 'asc']],
+      },
+      read,
+    ),
+    read,
   );
   // A successful scan has read at least one page, so it has a block time.
   return { runs: toRuns(scan.documents, lookups), provenAt: scan.provenAt! };
 }
 
 /** Whether the contract has the `testSession` type, from a fresh fetch. */
-export async function supportsSessions(config: AppConfig): Promise<boolean> {
+export async function supportsSessions(
+  config: AppConfig,
+  read: ReadOptions = {},
+): Promise<boolean> {
   if (isDemoContract(config.contractId)) return true;
+  read.signal?.throwIfAborted();
   const sdk = await getConnectedSdk(config);
-  const contract = await withDeadline(() => sdk.contracts.fetch(config.contractId));
+  const contract = await withDeadline(() => sdk.contracts.fetch(config.contractId), read);
   if (!contract) throw new Error('Contract not found');
   return 'testSession' in contract.schemas;
 }
@@ -233,36 +269,51 @@ export async function supportsSessions(config: AppConfig): Promise<boolean> {
  * Sessions still marked active and renewed within the last day, live or
  * expired, read at one block height.
  */
-export async function fetchSessions(config: AppConfig, lookups?: Lookups): Promise<SessionRead> {
+export async function fetchSessions(
+  config: AppConfig,
+  lookups?: Lookups,
+  read: ReadOptions = {},
+): Promise<SessionRead> {
   if (isDemoContract(config.contractId)) {
-    return { sessions: demoSessions(demoTime()), chainNow: Date.now() };
+    return { sessions: demoSessions(demoTime()), chainNow: Date.now(), height: 0n };
   }
   const scan = await scanAtOneHeight(
-    await pagesOf(config, {
-      dataContractId: config.contractId,
-      documentTypeName: 'testSession',
-      where: [
-        ['status', '==', 'active'],
-        ['$updatedAt', '>', Date.now() - SESSION_WINDOW_MS],
-      ],
-      orderBy: [['$updatedAt', 'asc']],
-    }),
+    await pagesOf(
+      config,
+      {
+        dataContractId: config.contractId,
+        documentTypeName: 'testSession',
+        where: [
+          ['status', '==', 'active'],
+          ['$updatedAt', '>', Date.now() - SESSION_WINDOW_MS],
+        ],
+        orderBy: [['$updatedAt', 'asc']],
+      },
+      read,
+    ),
+    read,
   );
   return {
     sessions: scan.documents
       .map(([id, doc]) => normalizeTestSession(id, doc, lookups))
       .filter((s): s is TestSession => s !== null),
+    // A complete read has checked both on every page.
     chainNow: scan.provenAt!,
+    height: scan.height!,
   };
 }
 
 /** Labels of the identities allowed to record runs, keyed by identity id. */
-export async function fetchAdmins(config: AppConfig): Promise<Map<string, string>> {
+export async function fetchAdmins(
+  config: AppConfig,
+  read: ReadOptions = {},
+): Promise<Map<string, string>> {
   if (isDemoContract(config.contractId)) return DEMO_ADMINS;
-  const raw = await queryAll(config, {
-    dataContractId: config.contractId,
-    documentTypeName: 'admin',
-  });
+  const raw = await queryAll(
+    config,
+    { dataContractId: config.contractId, documentTypeName: 'admin' },
+    read,
+  );
   const admins = new Map<string, string>();
   for (const [, doc] of raw) {
     const { identity, label } = doc.properties ?? {};
@@ -299,6 +350,7 @@ export async function fetchRunsForTest(
   testId: string,
   lookups?: Lookups,
   app?: string,
+  read: ReadOptions = {},
 ): Promise<TestRun[]> {
   const matches = (r: TestRun) => r.testId === testId && (!app || r.app === app);
 
@@ -309,21 +361,26 @@ export async function fetchRunsForTest(
   const appCode = appCodeOf(app, lookups);
   if (appCode !== undefined) {
     try {
-      const raw = await queryAll(config, {
-        dataContractId: config.contractId,
-        documentTypeName: config.testRunDocumentType,
-        where: [
-          ['app', '==', appCode],
-          ['testId', '==', testId],
-        ],
-      });
+      const raw = await queryAll(
+        config,
+        {
+          dataContractId: config.contractId,
+          documentTypeName: config.testRunDocumentType,
+          where: [
+            ['app', '==', appCode],
+            ['testId', '==', testId],
+          ],
+        },
+        read,
+      );
       return newestFirst(toRuns(raw, lookups));
     } catch {
+      read.signal?.throwIfAborted();
       // index/where unsupported — fall back to the full scan below
     }
   }
 
-  const scan = await scanTestRuns(config, lookups);
+  const scan = await scanTestRuns(config, lookups, read);
   if (scan.error) throw scan.error;
   return scan.runs.filter(matches);
 }

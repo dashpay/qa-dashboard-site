@@ -185,7 +185,7 @@ export function demoSessions(now: number): TestSession[] {
       currentTestId: 'ID-04',
     }),
     session('demo-session-claim', 'codex/ios-b', 25, 6, now, { tier: 'Common', plannedCount: 5 }),
-    session('demo-session-stale', 'manual-tester', 180, 120, now, {
+    session('demo-session-expired', 'manual-tester', 180, 120, now, {
       testIds: ['TOK-08', 'TOK-16'],
       plannedCount: 2,
     }),

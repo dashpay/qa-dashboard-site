@@ -17,7 +17,6 @@ const IDLE: QaState = {
   sessionsSupported: null,
   sessions: [],
   chainNow: undefined,
-  sessionsFetchedAt: undefined,
   admins: new Map(),
   coverage: new Map(),
   updatedAt: undefined,
@@ -60,6 +59,8 @@ export function useQaData(config: AppConfig | null): UseQaDataResult {
   const pollerRef = useRef<Poller | null>(null);
   // Owner ids we've already tried to resolve (so nameless owners aren't re-queried).
   const ownerTriedRef = useRef<Set<string>>(new Set());
+  /** Ends the name lookups of the contract/network that is being left. */
+  const namesRef = useRef(new AbortController());
 
   const key = config ? `${config.network}|${config.devnetName ?? ''}|${config.contractId}` : '';
 
@@ -72,10 +73,15 @@ export function useQaData(config: AppConfig | null): UseQaDataResult {
       setStore(null);
       return;
     }
+    namesRef.current = new AbortController();
+    const names = namesRef.current;
     const next = createQaStore(createSource(config));
     setStore(next);
     void next.load();
-    return () => next.dispose();
+    return () => {
+      names.abort();
+      next.dispose();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, nonce]);
 
@@ -93,7 +99,7 @@ export function useQaData(config: AppConfig | null): UseQaDataResult {
   useEffect(() => {
     if (!store || !ready) return;
     const poller = createPoller({
-      poll: () => store.poll(),
+      poll: (stillWanted) => store.poll(stillWanted),
       isVisible: () => document.visibilityState === 'visible',
     });
     pollerRef.current = poller;
@@ -147,12 +153,17 @@ export function useQaData(config: AppConfig | null): UseQaDataResult {
     if (todo.length === 0) return;
     todo.forEach((id) => ownerTriedRef.current.add(id));
 
-    const tried = ownerTriedRef.current;
-    void resolveOwnerNames(config, todo).then((resolved) => {
-      // A different contract/network since we asked: these names don't apply.
-      if (tried !== ownerTriedRef.current || resolved.size === 0) return;
-      setOwnerNames((prev) => new Map([...prev, ...resolved]));
-    });
+    const { signal } = namesRef.current;
+    resolveOwnerNames(config, todo, { signal }).then(
+      (resolved) => {
+        // A different contract/network since we asked: these names don't apply.
+        if (signal.aborted || resolved.size === 0) return;
+        setOwnerNames((prev) => new Map([...prev, ...resolved]));
+      },
+      () => {
+        // Aborted; a lookup that merely fails leaves that id without a name.
+      },
+    );
   }, [config, ready, state.runs, state.sessions]);
 
   return {

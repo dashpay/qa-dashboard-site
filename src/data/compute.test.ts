@@ -4,12 +4,14 @@ import {
   buildMatrix,
   buildSummary,
   buildViews,
+  clearFilters,
   deriveFilterOptions,
   EMPTY_FILTERS,
   groupRunsByTest,
   mergeRuns,
 } from './compute';
 import { DEMO_CASES, DEMO_RUNS } from './demo';
+import { testKey } from './sessions';
 import type { TestCase, TestRun } from '../sdk/types';
 
 const NO_SCOPE = { app: null, network: null, buildRef: null };
@@ -17,7 +19,7 @@ const NO_SCOPE = { app: null, network: null, buildRef: null };
 describe('groupRunsByTest', () => {
   it('groups and sorts each test newest-first', () => {
     const grouped = groupRunsByTest(DEMO_RUNS);
-    const core05 = grouped.get('CORE-05')!;
+    const core05 = grouped.get(testKey('SwiftExampleApp', 'CORE-05'))!;
     expect(core05.length).toBe(3);
     for (let i = 1; i < core05.length; i++) {
       expect(core05[i - 1].executedAt).toBeGreaterThanOrEqual(core05[i].executedAt);
@@ -174,7 +176,7 @@ describe('sort safety', () => {
       { documentId: 'b', testId: 'T-1', result: 'fail', network: 'testnet', buildRef: 'b', executedAt: 5, raw: {} },
     ];
     const grouped = groupRunsByTest(runs);
-    expect(grouped.get('T-1')!.length).toBe(2);
+    expect(grouped.get(testKey(undefined, 'T-1'))!.length).toBe(2);
   });
 });
 
@@ -201,5 +203,28 @@ describe('mergeRuns', () => {
   it('should order equal times by the larger id', () => {
     const tied = mergeRuns([run('a', 'T', 'A', 1)], [run('b', 'T', 'A', 1)]);
     expect(tied.map((r) => r.documentId)).toEqual(['b', 'a']);
+  });
+});
+
+describe('test ids shared by two apps', () => {
+  const cases = ['AppA', 'AppB'].map((app): TestCase => ({
+    documentId: app, testId: 'DC-11d', title: app, tier: null, layer: null, category: null,
+    tags: [], implStatus: 'unknown', app, raw: {},
+  }));
+  const runs: TestRun[] = [
+    { documentId: 'r1', testId: 'DC-11d', app: 'AppA', result: 'pass', network: 'testnet', buildRef: 'b', executedAt: 1, raw: {} },
+  ];
+
+  it('gives a run only to its own app, even with no app selected', () => {
+    const views = buildViews(cases, runs, NO_SCOPE);
+    expect(views.map((v) => [v.testCase.app, v.runCount])).toEqual([['AppA', 1], ['AppB', 0]]);
+    expect(buildSummary(views).totalRuns).toBe(1);
+  });
+});
+
+describe('clearFilters', () => {
+  it('drops every filter but keeps the app being shown', () => {
+    const filtered = { ...EMPTY_FILTERS, app: 'AppB', tier: 'Common', search: 'x', result: 'fail' as const };
+    expect(clearFilters(filtered)).toEqual({ ...EMPTY_FILTERS, app: 'AppB' });
   });
 });

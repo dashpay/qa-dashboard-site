@@ -1,11 +1,17 @@
 // Visibility-aware polling with backoff. One poll runs at a time.
+//
+// Coming back to the page after more than one interval polls at once, even in
+// the middle of a backoff: somebody is looking again. Only polls made here are
+// counted; the initial load and manual refreshes neither start nor end a
+// backoff.
 
 export const POLL_INTERVAL_MS = 30_000;
 export const BACKOFF_MS = [60_000, 120_000, 300_000];
 
 export interface PollerOptions {
-  /** Rejects when the poll did not fully succeed. */
-  poll: () => Promise<void>;
+  /** Rejects when the poll did not fully succeed. Work that had to wait asks
+   *  `stillWanted` when it starts, and resolves to 'skipped' if not. */
+  poll: (stillWanted: () => boolean) => Promise<void | 'skipped'>;
   isVisible: () => boolean;
   now?: () => number;
 }
@@ -47,17 +53,21 @@ export function createPoller({ poll, isVisible, now = Date.now }: PollerOptions)
     schedule(age > POLL_INTERVAL_MS ? 0 : delay() - age);
   }
 
+  const stillWanted = () => enabled && !disposed && isVisible();
+
   async function run() {
     timer = undefined;
     running = true;
+    let skipped = false;
     try {
-      await poll();
-      failures = 0;
+      skipped = (await poll(stillWanted)) === 'skipped';
+      if (!skipped) failures = 0;
     } catch {
       failures += 1;
     } finally {
       running = false;
-      lastPollAt = now();
+      // Nothing was read, so the data is as old as it was.
+      if (!skipped) lastPollAt = now();
       schedule(delay());
     }
   }

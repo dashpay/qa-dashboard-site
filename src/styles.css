@@ -934,7 +934,7 @@ button {
   color: var(--text-muted);
 }
 
-.badge.lease.stale {
+.badge.lease.lapsed {
   border-color: var(--blocked);
   background: var(--blocked-bg);
   color: var(--text);

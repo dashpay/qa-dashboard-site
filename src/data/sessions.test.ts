@@ -92,10 +92,22 @@ describe('lease', () => {
     expect(sessionState(s, expiry + 1)).toBe('expired');
   });
 
-  it('counts an unknown lease state as held', () => {
-    expect(sessionState(session({ heartbeatAt: undefined }), expiry * 2)).toBe('live');
-    expect(sessionState(session({ ttlMinutes: undefined }), expiry * 2)).toBe('live');
-    expect(sessionState(s, undefined)).toBe('live');
+  it.each([
+    ['no heartbeat', { heartbeatAt: undefined }, expiry],
+    ['no ttl', { ttlMinutes: undefined }, expiry],
+    ['a heartbeat that is not a number', { heartbeatAt: Number.NaN }, expiry],
+    ['no block time', {}, undefined],
+    ['a block time that is not a number', {}, Number.NaN],
+  ])('is unknown with %s', (_name, extra, now) => {
+    expect(sessionState(session(extra), now)).toBe('unknown');
+  });
+
+  it('counts an unknown lease as held: it keeps its claim and is listed with the live ones', () => {
+    const unknown = session({ documentId: 'u', heartbeatAt: undefined, currentTestId: 'A-1' });
+    const claims = buildClaims([unknown], [], CASES, context({ now: T0 + 999 * MIN }));
+    expect(claims.get(testKey('AppX', 'A-1'))?.map((c) => c.kind)).toEqual(['progress']);
+    const expired = session({ documentId: 'e', startedAt: T0 - 100 * MIN, heartbeatAt: T0 - 90 * MIN });
+    expect(orderSessions([expired, unknown], T0).map((s) => s.documentId)).toEqual(['u', 'e']);
   });
 
   it('reports a finished session by its status', () => {
@@ -182,6 +194,46 @@ describe('sessionProgress', () => {
       done: 2,
       outOfScope: 1,
     });
+  });
+});
+
+describe('runs older than the session', () => {
+  const s = session();
+  const scope = scopeTestIds(s, CASES);
+  const at = (documentId: string, testId: string, createdAt: number, extra: Partial<TestRun> = {}) =>
+    run(documentId, testId, { createdAt, executedAt: createdAt, ...extra });
+
+  it('count from the creation instant on, and not before it', () => {
+    expect(sessionProgress(s, [at('r1', 'A-1', T0 - 1)], scope)).toMatchObject({ done: 0, pass: 0 });
+    expect(sessionProgress(s, [at('r1', 'A-1', T0)], scope)).toMatchObject({ done: 1, pass: 1 });
+  });
+
+  it('are not reported as out of scope either', () => {
+    const runs = [at('r1', 'A-1', T0 - 1, { buildRef: 'other' })];
+    expect(sessionProgress(s, runs, scope).outOfScope).toBe(0);
+  });
+
+  it('do not suppress a claim', () => {
+    const claims = buildClaims([s], [at('r1', 'A-1', T0 - 1)], CASES, context());
+    expect(claims.get(testKey('AppX', 'A-1'))).toHaveLength(1);
+  });
+});
+
+describe('the build filter', () => {
+  const claimsFor = (buildRef: string, filter: string) =>
+    buildClaims([session({ buildRef })], [], CASES, context({ buildRef: filter })).size;
+
+  it('matches claims on equivalent hex builds', () => {
+    expect(claimsFor('abcdef01', 'abcdef0')).toBeGreaterThan(0);
+    expect(claimsFor('ABCDEF0', 'abcdef01')).toBeGreaterThan(0);
+    expect(claimsFor('abcdef', 'abcdef01')).toBe(0);
+    expect(claimsFor('dev', 'dev ')).toBe(0);
+  });
+
+  it('still credits a run only on the exact build', () => {
+    const s = session({ buildRef: 'abcdef01' });
+    const progress = sessionProgress(s, [run('r1', 'A-1', { buildRef: 'abcdef0' })], scopeTestIds(s, CASES));
+    expect(progress).toMatchObject({ done: 0, outOfScope: 1 });
   });
 });
 

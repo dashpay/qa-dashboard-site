@@ -5,6 +5,10 @@ import { createSource } from './source';
 
 let chain = createFakeChain(0);
 vi.mock('../sdk/client', () => ({ getConnectedSdk: async () => chain.sdk }));
+// The budget has its own tests; here it would only slow the large scans down.
+vi.mock('../sdk/pacer', () => ({
+  gatewayPacer: { admit: async (s?: AbortSignal) => s?.throwIfAborted() },
+}));
 
 const NOON = Date.UTC(2026, 11, 24, 12, 0, 0);
 const MIN = 60_000;
@@ -207,15 +211,19 @@ describe('writer coverage', () => {
   });
 });
 
+const covered = (store: ReturnType<typeof newStore>) => {
+  const { coverage, sessions, chainNow } = store.getState();
+  return runsLoaded(coverage, sessions[0], chainNow);
+};
+
 describe('session progress coverage', () => {
-  const session = (store: ReturnType<typeof newStore>) => store.getState().sessions[0];
 
   it('backfills a session older than the writer\'s coverage', async () => {
     chain.docs.testRun.push(runDoc('early', 'bob', -100, { sessionId: 's1' }));
     chain.docs.testSession = [sessionDoc('s1', 'bob', -120)];
     const store = newStore();
     await store.load();
-    expect(runsLoaded(store.getState().coverage, session(store))).toBe(true);
+    expect(covered(store)).toBe(true);
     expect(store.getState().coverage.get('bob')?.from).toBe(NOON - 120 * MIN);
     expect(ownerQueries('bob')[0].where?.[1]).toEqual(['$createdAt', '>=', NOON - 120 * MIN]);
   });
@@ -225,10 +233,10 @@ describe('session progress coverage', () => {
     chain.fail = (q) => (q.where?.[0][0] === '$ownerId' ? new Error('nope') : undefined);
     const store = newStore();
     await store.load();
-    expect(runsLoaded(store.getState().coverage, session(store))).toBe(false);
+    expect(covered(store)).toBe(false);
     chain.fail = undefined;
     await store.poll();
-    expect(runsLoaded(store.getState().coverage, session(store))).toBe(true);
+    expect(covered(store)).toBe(true);
   });
 
   it('keeps the previous sessions when the scan cannot finish', async () => {
@@ -319,5 +327,187 @@ describe('reconcile', () => {
     at(2);
     expect(await store.reconcile()).toBe(1);
     expect(store.getState().cases).toHaveLength(2);
+  });
+});
+
+const isOwnerRead = (q: Query) => q.where?.[0][0] === '$ownerId';
+const isSessionRead = (q: Query) => q.documentTypeName === 'testSession';
+
+describe('coverage up to the session snapshot', () => {
+  async function covering() {
+    chain.docs.testSession = [sessionDoc('s1', 'alice', -1)];
+    const store = newStore();
+    await store.load();
+    expect(covered(store)).toBe(true);
+    return store;
+  }
+
+  it('is lost while the writer read fails behind a newer session proof, then recovers', async () => {
+    const store = await covering();
+    at(5);
+    chain.fail = (q) => (isOwnerRead(q) ? new Error('nope') : undefined);
+    await expect(store.poll()).rejects.toThrow();
+    expect(store.getState().chainNow).toBe(NOON + 5 * MIN);
+    expect(covered(store)).toBe(false);
+    chain.fail = undefined;
+    await store.poll();
+    expect(covered(store)).toBe(true);
+  });
+
+  it('is lost while the writer proof lags the session proof, then recovers', async () => {
+    const store = await covering();
+    at(5);
+    chain.lag = (q) => (isOwnerRead(q) ? NOON + 4 * MIN : undefined);
+    await store.poll();
+    expect(covered(store)).toBe(false);
+    expect(ids(store)).toEqual(['r0']);
+    chain.lag = undefined;
+    await store.poll();
+    expect(covered(store)).toBe(true);
+  });
+
+  it('does not blink while a healthy poll is in flight', async () => {
+    const store = await covering();
+    const seen: boolean[] = [];
+    store.subscribe(() => seen.push(covered(store)));
+    at(5);
+    await store.poll();
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen).not.toContain(false);
+  });
+
+  it('keeps the coverage unchanged when a writer proof has no time', async () => {
+    const store = await covering();
+    const before = store.getState().coverage.get('alice');
+    at(5);
+    chain.proof = (q) => (isOwnerRead(q) ? { timeMs: undefined as never } : undefined);
+    await expect(store.poll()).rejects.toThrow();
+    expect(store.getState().coverage.get('alice')).toEqual(before);
+  });
+});
+
+describe('session snapshots only move forward', () => {
+  const lease = () => {
+    const doc = sessionDoc('s1', 'alice', 0);
+    doc.properties.ttlMinutes = 10;
+    return doc;
+  };
+
+  it('keeps an expiry when a lagging proof would undo it', async () => {
+    chain.docs.testSession = [lease()];
+    const store = newStore();
+    await store.load();
+    at(10);
+    chain.height = 200;
+    await store.poll();
+    expect(store.getState().chainNow).toBe(NOON + 10 * MIN);
+    chain.height = 199;
+    chain.timeMs -= 1;
+    await expect(store.poll()).rejects.toThrow();
+    expect(store.getState().chainNow).toBe(NOON + 10 * MIN);
+    expect(store.getState().refreshFailed).toBe(true);
+  });
+
+  it('keeps a finished session gone when an older proof still has it', async () => {
+    chain.docs.testSession = [lease()];
+    const store = newStore();
+    await store.load();
+    chain.docs.testSession = [];
+    at(2);
+    chain.height = 200;
+    await store.poll();
+    expect(store.getState().sessions).toHaveLength(0);
+    chain.docs.testSession = [lease()];
+    chain.height = 150;
+    await expect(store.poll()).rejects.toThrow();
+    expect(store.getState().sessions).toHaveLength(0);
+  });
+
+  it.each([
+    ['a lower height', 99, 1],
+    ['an earlier block time', 101, -1],
+  ])('rejects %s', async (_name, height, minutes) => {
+    const store = newStore();
+    await store.load();
+    chain.height = height;
+    at(minutes);
+    await expect(store.poll()).rejects.toThrow();
+    expect(store.getState().chainNow).toBe(NOON);
+  });
+
+  it('starts over after a new load', async () => {
+    chain.height = 500;
+    const store = newStore();
+    await store.load();
+    chain.height = 100;
+    await store.load();
+    expect(store.getState().chainNow).toBe(NOON);
+    expect(store.getState().refreshFailed).toBe(false);
+  });
+});
+
+describe('cancellation', () => {
+  it('stops reissuing and paging once disposed, leaving no timer', async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers();
+    vi.setSystemTime(NOON);
+    chain.docs.testRun = Array.from({ length: 250 }, (_, i) => runDoc(`r${1000 + i}`, 'alice', -60));
+    chain.gate = (q) => (isFullScan(q) ? new Promise<void>(() => {}) : undefined);
+    const store = newStore();
+    const load = store.load();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const sent = chain.queries.length;
+    store.dispose();
+    await load;
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(chain.queries).toHaveLength(sent);
+    vi.useRealTimers();
+  });
+
+  it('ignores a late answer and asks for no further page', async () => {
+    chain.docs.testRun = Array.from({ length: 250 }, (_, i) => runDoc(`r${1000 + i}`, 'alice', -60));
+    const gate = deferred();
+    chain.gate = (q) => (isFullScan(q) ? gate.promise : undefined);
+    const store = newStore();
+    const load = store.load();
+    await vi.waitFor(() => expect(chain.queries.some(isFullScan)).toBe(true));
+    store.dispose();
+    gate.release();
+    await load;
+    expect(chain.queries.filter(isFullScan)).toHaveLength(1);
+  });
+
+  it('resolves, rather than fails, a poll whose generation ended', async () => {
+    const store = newStore();
+    await store.load();
+    const gate = deferred();
+    chain.gate = (q) => (isSessionRead(q) ? gate.promise : undefined);
+    const poll = store.poll();
+    await vi.waitFor(() => expect(chain.queries.filter(isSessionRead)).toHaveLength(2));
+    store.dispose();
+    await expect(poll).resolves.not.toThrow();
+    gate.release();
+  });
+});
+
+describe('queued automatic polls', () => {
+  it('read nothing when no longer wanted by the time they start', async () => {
+    const store = newStore();
+    await store.load();
+    const gate = deferred();
+    let held = true;
+    chain.gate = (q) => (isSessionRead(q) && held ? gate.promise : undefined);
+    chain.queries = [];
+    const manual = store.reconcile();
+    await vi.waitFor(() => expect(chain.queries.some(isSessionRead)).toBe(true));
+    let visible = true;
+    const automatic = store.poll(() => visible);
+    visible = false;
+    held = false;
+    gate.release();
+    await manual;
+    await expect(automatic).resolves.toBe('skipped');
+    expect(chain.queries.filter(isSessionRead)).toHaveLength(1);
   });
 });

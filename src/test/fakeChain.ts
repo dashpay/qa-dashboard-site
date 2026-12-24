@@ -72,6 +72,12 @@ export function createFakeChain(timeMs: number) {
       app: [] as FakeDoc[],
     } as Record<string, FakeDoc[]>,
     queries: [] as Query[],
+    /** Device time of every request that reached the SDK. */
+    dispatched: [] as number[],
+    /** Replace parts of a response's proof metadata. */
+    proof: undefined as
+      | ((q: Query) => { height?: bigint; timeMs?: bigint } | undefined)
+      | undefined,
     /** Return an error to make this request fail. */
     fail: undefined as ((q: Query) => Error | undefined) | undefined,
     /** A node that is behind: sees nothing newer than the returned time. */
@@ -83,6 +89,7 @@ export function createFakeChain(timeMs: number) {
 
   async function run(query: Query) {
     chain.queries.push(query);
+    chain.dispatched.push(Date.now());
     const error = chain.fail?.(query);
     if (error) throw error;
     if (query.documentTypeName === 'testSession' && !chain.hasSessions) {
@@ -107,7 +114,8 @@ export function createFakeChain(timeMs: number) {
     const height = chain.height;
     const delay = chain.gate?.(query);
     if (delay) await delay;
-    return { data, metadata: { height: BigInt(height), timeMs: BigInt(view) } };
+    const metadata = { height: BigInt(height), timeMs: BigInt(view), ...chain.proof?.(query) };
+    return { data, metadata };
   }
 
   chain.sdk = {
@@ -116,11 +124,19 @@ export function createFakeChain(timeMs: number) {
       queryWithProof: run,
     },
     contracts: {
-      fetch: async () => ({
-        schemas: chain.hasSessions ? { testRun: {}, testSession: {} } : { testRun: {} },
-      }),
+      fetch: async () => {
+        chain.dispatched.push(Date.now());
+        return {
+          schemas: chain.hasSessions ? { testRun: {}, testSession: {} } : { testRun: {} },
+        };
+      },
     },
-    dpns: { username: async () => undefined },
+    dpns: {
+      username: async () => {
+        chain.dispatched.push(Date.now());
+        return undefined;
+      },
+    },
   };
   return chain;
 }
@@ -131,4 +147,15 @@ export function deferred() {
     release = resolve;
   });
   return { promise, release };
+}
+
+/** The most requests that left within any one window. */
+export function busiestWindow(times: number[], windowMs: number): number {
+  const sorted = [...times].sort((a, b) => a - b);
+  let worst = 0;
+  for (let from = 0, to = 0; to < sorted.length; to++) {
+    while (sorted[to] - sorted[from] >= windowMs) from++;
+    worst = Math.max(worst, to - from + 1);
+  }
+  return worst;
 }

@@ -128,13 +128,17 @@ A `testSession` document is a short-lived claim: "this agent is testing these
 tests of this app on this build". The dashboard shows:
 
 - an **Active runs** panel across all apps, with each session's scope, progress
-  and lease (a lease that ran out without a renewal is marked **Stale**);
+  and lease (**Expired** once it ran out without a renewal, **Lease unknown**
+  when its times are missing, which still counts as held);
 - **In progress by X** on a session's current test and **Claimed by X** on the
   rest of its scope that has no run in that session yet;
 - the live claim, and the agent behind each session run, in the run history.
 
-Leases are judged by block time, taken from the proof of the same read. A
-contract without the `testSession` type shows no session UI. The rules live in
+Leases are judged by block time, taken from the proof of the same read, and an
+answer from an older block than the one shown is refused. Progress is shown only
+once the recorder's runs are read up to that block. The panel warns when the
+block is over ten minutes old. A contract without the `testSession` type shows
+no session UI. The rules live in
 [`src/data/sessions.ts`](src/data/sessions.ts).
 
 ### Staying current
@@ -143,9 +147,13 @@ While the page is visible it polls every 30 s: sessions, then each known
 recorder's runs since that recorder's own watermark. Failures back off to 60, 120
 and 300 s and keep the data already shown. Once an hour, and on **Refresh**, it
 scans all runs and the test catalog again. Runs are only ever added, never
-removed. **Auto-refresh** can be switched off; the choice is remembered. A read
-that gets no answer within 10 s is asked again, up to three times, so one stuck
-request cannot stall a load or stop the polling.
+removed. **Auto-refresh** can be switched off; the choice is remembered.
+
+All reads share a budget of 100 requests a minute, under the gateway's limit of
+150; a larger scan takes longer rather than being cut short. A document or
+contract read that gets no answer within 10 s is asked again, up to three times,
+so one stuck request cannot stall a load or stop the polling. Connecting to the
+network has no such deadline.
 
 ## Scripts
 
@@ -179,6 +187,8 @@ src/
     client.ts            # Evo SDK connection (trusted, memoised per network)
     documents.ts         # fetch cases / runs / sessions / admins (+ demo short-circuit)
     scan.ts              # paging rules for complete reads
+    deadline.ts          # deadline, reissue and cancellation of a read
+    pacer.ts             # the shared request budget
     normalize.ts         # raw Platform docs → typed model (tolerant)
     types.ts             # domain model + enums + ordering
   data/

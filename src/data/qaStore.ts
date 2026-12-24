@@ -9,15 +9,26 @@ import { mergeRuns } from './compute';
 export const RECONCILE_INTERVAL_MS = 60 * 60_000;
 export const ADMIN_RELOAD_MS = 5 * 60_000;
 
+/** Every read takes the signal of the generation asking, and ends with it. */
 export interface QaSource {
-  fetchLookups: () => Promise<Lookups>;
-  fetchCases: (lookups: Lookups) => Promise<TestCase[]>;
-  fetchAllRuns: (lookups: Lookups) => Promise<RunScan>;
-  fetchRunsByOwner: (owner: string, from: number, lookups: Lookups) => Promise<OwnerRuns>;
-  fetchRunsForTest: (testId: string, lookups: Lookups, app?: string) => Promise<TestRun[]>;
-  supportsSessions: () => Promise<boolean>;
-  fetchSessions: (lookups: Lookups) => Promise<SessionRead>;
-  fetchAdmins: () => Promise<Map<string, string>>;
+  fetchLookups: (signal: AbortSignal) => Promise<Lookups>;
+  fetchCases: (lookups: Lookups, signal: AbortSignal) => Promise<TestCase[]>;
+  fetchAllRuns: (lookups: Lookups, signal: AbortSignal) => Promise<RunScan>;
+  fetchRunsByOwner: (
+    owner: string,
+    from: number,
+    lookups: Lookups,
+    signal: AbortSignal,
+  ) => Promise<OwnerRuns>;
+  fetchRunsForTest: (
+    testId: string,
+    lookups: Lookups,
+    app: string | undefined,
+    signal: AbortSignal,
+  ) => Promise<TestRun[]>;
+  supportsSessions: (signal: AbortSignal) => Promise<boolean>;
+  fetchSessions: (lookups: Lookups, signal: AbortSignal) => Promise<SessionRead>;
+  fetchAdmins: (signal: AbortSignal) => Promise<Map<string, string>>;
 }
 
 export interface Coverage {
@@ -37,9 +48,8 @@ export interface QaState {
   /** Null until the contract has been read. */
   sessionsSupported: boolean | null;
   sessions: TestSession[];
+  /** Block time of the sessions read shown. */
   chainNow: number | undefined;
-  /** Device time of the last successful sessions read. */
-  sessionsFetchedAt: number | undefined;
   admins: Map<string, string>;
   coverage: Map<string, Coverage>;
   /** Device time of the last fully successful load or poll. */
@@ -51,17 +61,31 @@ export interface QaStore {
   getState: () => QaState;
   subscribe: (listener: () => void) => () => void;
   load: () => Promise<void>;
-  poll: () => Promise<void>;
+  /** Resolves to 'skipped' when `stillWanted` says no once its turn comes. */
+  poll: (stillWanted?: () => boolean) => Promise<void | 'skipped'>;
   /** Full scan of all runs and the catalog; resolves to the number of new runs. */
   reconcile: () => Promise<number>;
   refreshTest: (testId: string, app?: string) => Promise<void>;
   dispose: () => void;
 }
 
-/** True when every run of a session has been read. */
-export function runsLoaded(coverage: Map<string, Coverage>, session: TestSession): boolean {
+/**
+ * True when a session's runs have been read all the way from its creation to
+ * `upTo`, the block time of the sessions read that shows it.
+ */
+export function runsLoaded(
+  coverage: Map<string, Coverage>,
+  session: TestSession,
+  upTo: number | undefined,
+): boolean {
   const writer = coverage.get(session.ownerId);
-  return !!writer?.fetched && session.startedAt !== undefined && writer.from <= session.startedAt;
+  return (
+    !!writer?.fetched &&
+    session.startedAt !== undefined &&
+    upTo !== undefined &&
+    writer.from <= session.startedAt &&
+    writer.watermark >= upTo
+  );
 }
 
 const INITIAL: QaState = {
@@ -73,7 +97,6 @@ const INITIAL: QaState = {
   sessionsSupported: null,
   sessions: [],
   chainNow: undefined,
-  sessionsFetchedAt: undefined,
   admins: new Map(),
   coverage: new Map(),
   updatedAt: undefined,
@@ -94,13 +117,16 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
   let state = INITIAL;
   const listeners = new Set<() => void>();
 
-  // Every load starts a new generation; responses of older ones are dropped.
-  let generation = 0;
+  // Every load starts a new generation, named by its abort signal. Ending a
+  // generation stops its reads, and whatever still answers is dropped.
+  let lifetime = new AbortController();
   let lookups = emptyLookups();
   /** Block time the first full run scan is complete up to. */
   let firstScanAt = 0;
   let lastScanAt = 0;
   let scanFailed = false;
+  /** Block height of the sessions read shown. */
+  let sessionsHeight: bigint | undefined;
   let adminsReadAt: number | undefined;
   /** Identities that already caused an admin reload. */
   let adminsAsked = new Set<string>();
@@ -121,18 +147,18 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
   }
 
   /** Every run and the catalog again. Resolves to whether all of it arrived. */
-  async function fullScan(gen: number): Promise<boolean> {
+  async function fullScan(signal: AbortSignal): Promise<boolean> {
     lastScanAt = now();
-    const fresh = await source.fetchLookups();
-    if (gen !== generation) return true;
+    const fresh = await source.fetchLookups(signal);
+    if (signal.aborted) return true;
     lookups = mergeLookups(lookups, fresh);
 
     const [scan, cases, supported] = await Promise.allSettled([
-      source.fetchAllRuns(lookups),
-      source.fetchCases(lookups),
-      source.supportsSessions(),
+      source.fetchAllRuns(lookups, signal),
+      source.fetchCases(lookups, signal),
+      source.supportsSessions(signal),
     ]);
-    if (gen !== generation) return true;
+    if (signal.aborted) return true;
 
     const complete = scan.status === 'fulfilled' && scan.value.complete;
     update({
@@ -146,20 +172,24 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
     return !scanFailed;
   }
 
-  async function readSessions(gen: number): Promise<boolean> {
+  /** A complete sessions read no older than the one shown, not yet published. */
+  async function readSessions(signal: AbortSignal): Promise<{ ok: boolean; read?: SessionRead }> {
     try {
       if (state.sessionsSupported === null) {
-        const supported = await source.supportsSessions();
-        if (gen !== generation) return true;
+        const supported = await source.supportsSessions(signal);
+        if (signal.aborted) return { ok: true };
         update({ sessionsSupported: supported });
       }
-      if (!state.sessionsSupported) return true;
-      const read = await source.fetchSessions(lookups);
-      if (gen !== generation) return true;
-      update({ sessions: read.sessions, chainNow: read.chainNow, sessionsFetchedAt: now() });
-      return true;
+      if (!state.sessionsSupported) return { ok: true };
+      const read = await source.fetchSessions(lookups, signal);
+      // Nodes answer from different blocks. An older answer would bring back
+      // claims that have since expired or finished.
+      const older =
+        (sessionsHeight !== undefined && read.height < sessionsHeight) ||
+        (state.chainNow !== undefined && read.chainNow < state.chainNow);
+      return older ? { ok: false } : { ok: true, read };
     } catch {
-      return false;
+      return { ok: false };
     }
   }
 
@@ -171,13 +201,13 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
     return owners;
   }
 
-  async function readAdmins(gen: number): Promise<boolean> {
+  async function readAdmins(signal: AbortSignal): Promise<boolean> {
     const unknown = [...seenOwners()].filter((id) => !state.admins.has(id) && !adminsAsked.has(id));
     const due = adminsReadAt === undefined || now() - adminsReadAt >= ADMIN_RELOAD_MS;
     if (!due && unknown.length === 0) return true;
     try {
-      const admins = await source.fetchAdmins();
-      if (gen !== generation) return true;
+      const admins = await source.fetchAdmins(signal);
+      if (signal.aborted) return true;
       adminsReadAt = now();
       for (const id of unknown) adminsAsked.add(id);
       update({ admins });
@@ -189,16 +219,20 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
 
   /**
    * Read what one writer recorded since its watermark, or since the start of
-   * its oldest loaded session when that is not covered yet. The watermark only
-   * ever comes from this writer's own proofs.
+   * its oldest session when that is not covered yet. The watermark only ever
+   * comes from this writer's own proofs.
    */
-  async function readWriter(gen: number, owner: string): Promise<boolean> {
+  async function readWriter(
+    signal: AbortSignal,
+    owner: string,
+    sessions: TestSession[],
+  ): Promise<boolean> {
     const known = state.coverage.get(owner) ?? {
       from: firstScanAt,
       watermark: firstScanAt,
       fetched: false,
     };
-    const starts = state.sessions
+    const starts = sessions
       .filter((s) => s.ownerId === owner && s.startedAt !== undefined)
       .map((s) => s.startedAt!);
     const oldest = starts.length > 0 ? Math.min(...starts) : undefined;
@@ -210,31 +244,55 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
     const setCoverage = (coverage: Coverage) =>
       update({ coverage: new Map(state.coverage).set(owner, coverage) });
     try {
-      const read = await source.fetchRunsByOwner(owner, from, lookups);
-      if (gen !== generation) return true;
+      const read = await source.fetchRunsByOwner(owner, from, lookups, signal);
+      if (signal.aborted) return true;
       addRuns(read.runs);
       setCoverage({ from: Math.min(known.from, from), watermark: read.provenAt, fetched: true });
       return true;
     } catch {
-      if (gen === generation) setCoverage(known);
+      if (!signal.aborted) setCoverage(known);
       return false;
     }
   }
 
-  /** Sessions, then admins, then each known writer's new runs. */
-  async function sync(gen: number): Promise<boolean> {
-    const sessionsOk = await readSessions(gen);
-    if (gen !== generation) return true;
-    const adminsOk = await readAdmins(gen);
-    if (gen !== generation) return true;
-    // Writers are never dropped: a removed admin's last runs must still arrive.
-    const writers = new Set([...state.coverage.keys(), ...state.admins.keys(), ...seenOwners()]);
-    const results = await Promise.all([...writers].map((owner) => readWriter(gen, owner)));
-    return sessionsOk && adminsOk && results.every(Boolean);
+  async function readWriters(
+    signal: AbortSignal,
+    owners: Iterable<string>,
+    sessions: TestSession[],
+  ): Promise<boolean> {
+    const results = await Promise.all(
+      [...owners].map((owner) => readWriter(signal, owner, sessions)),
+    );
+    return results.every(Boolean);
   }
 
-  function settle(gen: number, ok: boolean) {
-    if (gen !== generation) return;
+  /** Sessions and their writers, then admins, then every other writer. */
+  async function sync(signal: AbortSignal): Promise<boolean> {
+    const snapshot = await readSessions(signal);
+    if (signal.aborted) return true;
+
+    // The sessions' own writers come first, and the new sessions are shown only
+    // once those are read: otherwise progress would blink out on every poll.
+    const sessions = snapshot.read?.sessions ?? state.sessions;
+    const claimants = new Set(sessions.map((s) => s.ownerId).filter(Boolean));
+    const claimantsOk = await readWriters(signal, claimants, sessions);
+    if (signal.aborted) return true;
+    if (snapshot.read) {
+      sessionsHeight = snapshot.read.height;
+      update({ sessions, chainNow: snapshot.read.chainNow });
+    }
+
+    const adminsOk = await readAdmins(signal);
+    if (signal.aborted) return true;
+    // Writers are never dropped: a removed admin's last runs must still arrive.
+    const others = new Set([...state.coverage.keys(), ...state.admins.keys(), ...seenOwners()]);
+    for (const owner of claimants) others.delete(owner);
+    const othersOk = await readWriters(signal, others, sessions);
+    return snapshot.ok && claimantsOk && adminsOk && othersOk;
+  }
+
+  function settle(signal: AbortSignal, ok: boolean) {
+    if (signal.aborted) return;
     update({ refreshFailed: !ok, updatedAt: ok ? now() : state.updatedAt });
   }
 
@@ -246,8 +304,11 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
     },
 
     async load() {
-      const gen = ++generation;
+      lifetime.abort();
+      lifetime = new AbortController();
+      const { signal } = lifetime;
       lookups = emptyLookups();
+      sessionsHeight = undefined;
       adminsReadAt = undefined;
       adminsAsked = new Set();
       scanFailed = false;
@@ -256,14 +317,14 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
       try {
         // Lookups (tier/category/app code→name) first, so documents resolve
         // their integer codes.
-        const names = await source.fetchLookups();
-        if (gen !== generation) return;
+        const names = await source.fetchLookups(signal);
+        if (signal.aborted) return;
         lookups = names;
         const [cases, scan] = await Promise.all([
-          source.fetchCases(names),
-          source.fetchAllRuns(names),
+          source.fetchCases(names, signal),
+          source.fetchAllRuns(names, signal),
         ]);
-        if (gen !== generation) return;
+        if (signal.aborted) return;
         if (scan.provenAt === undefined) {
           throw scan.error ?? new Error('Could not read any test runs');
         }
@@ -276,49 +337,64 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
           runs: mergeRuns([], scan.runs),
           historyComplete: scan.complete,
         });
-        const ok = await exclusive(() => sync(gen));
-        settle(gen, ok && scan.complete);
+        const ok = await exclusive(() => sync(signal));
+        settle(signal, ok && scan.complete);
       } catch (err) {
-        if (gen !== generation) return;
+        if (signal.aborted) return;
         update({ status: 'error', error: err instanceof Error ? err : new Error(String(err)) });
       }
     },
 
-    poll() {
-      const gen = generation;
+    poll(stillWanted = () => true) {
+      const { signal } = lifetime;
       return exclusive(async () => {
-        if (gen !== generation || state.status !== 'ready') return;
-        const due = scanFailed || now() - lastScanAt >= RECONCILE_INTERVAL_MS;
-        const scanOk = due ? await fullScan(gen) : true;
-        if (gen !== generation) return;
-        const ok = (await sync(gen)) && scanOk;
-        settle(gen, ok);
-        if (!ok && gen === generation) throw new Error('Refresh failed');
+        if (signal.aborted || state.status !== 'ready') return;
+        // It may have waited behind other work since it was asked for.
+        if (!stillWanted()) return 'skipped';
+        try {
+          const due = scanFailed || now() - lastScanAt >= RECONCILE_INTERVAL_MS;
+          const scanOk = due ? await fullScan(signal) : true;
+          if (signal.aborted) return;
+          const ok = (await sync(signal)) && scanOk;
+          settle(signal, ok);
+          if (!ok && !signal.aborted) throw new Error('Refresh failed');
+        } catch (err) {
+          if (!signal.aborted) throw err;
+        }
       });
     },
 
     reconcile() {
-      const gen = generation;
+      const { signal } = lifetime;
       return exclusive(async () => {
-        if (gen !== generation || state.status !== 'ready') return 0;
+        if (signal.aborted || state.status !== 'ready') return 0;
         const before = new Set(state.runs.map((r) => r.documentId));
-        const scanOk = await fullScan(gen);
-        if (gen !== generation) return 0;
-        const ok = (await sync(gen)) && scanOk;
-        settle(gen, ok);
+        try {
+          const scanOk = await fullScan(signal);
+          if (signal.aborted) return 0;
+          const ok = (await sync(signal)) && scanOk;
+          settle(signal, ok);
+        } catch (err) {
+          if (signal.aborted) return 0;
+          throw err;
+        }
         return state.runs.filter((r) => !before.has(r.documentId)).length;
       });
     },
 
     async refreshTest(testId, app) {
-      const gen = generation;
-      if (state.status !== 'ready') return;
-      const incoming = await source.fetchRunsForTest(testId, lookups, app);
-      if (gen === generation) addRuns(incoming);
+      const { signal } = lifetime;
+      if (signal.aborted || state.status !== 'ready') return;
+      try {
+        const incoming = await source.fetchRunsForTest(testId, lookups, app, signal);
+        if (!signal.aborted) addRuns(incoming);
+      } catch (err) {
+        if (!signal.aborted) throw err;
+      }
     },
 
     dispose() {
-      generation += 1;
+      lifetime.abort();
       listeners.clear();
     },
   };

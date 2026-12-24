@@ -59,13 +59,14 @@ function ActiveRunRow({
   onSelectApp: (app: string) => void;
 }) {
   const { session, state, progress, identity } = run;
-  const live = state === 'live';
+  // An unknown lease counts as held; only an expired one has let go.
+  const expired = state === 'expired';
   const expiresAt = sessionExpiresAt(session);
 
   return (
     <button
       type="button"
-      className={`active-run ${live ? '' : 'expired'}`}
+      className={`active-run ${expired ? 'expired' : ''}`}
       title={`Show ${session.app}`}
       onClick={() => onSelectApp(session.app)}
     >
@@ -76,15 +77,15 @@ function ActiveRunRow({
         </span>
         <span className="active-time">
           {session.startedAt !== undefined && <Elapsed since={session.startedAt} />}
-          {live ? (
-            <span className="badge lease">
-              {expiresAt === undefined
-                ? 'Lease unknown'
-                : `Expires in ${Math.max(1, Math.ceil((expiresAt - now) / 60_000))} min`}
+          {expired ? (
+            <span className="badge lease lapsed" title="The lease ran out without a renewal">
+              Expired
             </span>
           ) : (
-            <span className="badge lease stale" title="The lease expired without a renewal">
-              Stale
+            <span className="badge lease">
+              {state === 'unknown' || expiresAt === undefined
+                ? 'Lease unknown'
+                : `Expires in ${Math.max(1, Math.ceil((expiresAt - now) / 60_000))} min`}
             </span>
           )}
         </span>
@@ -101,7 +102,7 @@ function ActiveRunRow({
 
       {session.currentTestId && (
         <span className="active-current">
-          {live ? 'Testing' : 'Last testing'} <strong className="mono">{session.currentTestId}</strong>
+          {expired ? 'Last testing' : 'Testing'} <strong className="mono">{session.currentTestId}</strong>
         </span>
       )}
 

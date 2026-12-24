@@ -65,10 +65,12 @@ function compareBy(key: SortKey, a: TestCaseView, b: TestCaseView): number {
 
 interface Props {
   views: TestCaseView[];
-  selectedTestId: string | null;
-  onSelect: (testId: string) => void;
-  onRefreshTest: (testId: string) => void;
-  refreshingTestId: string | null;
+  /** `testKey` of the open row: ids repeat across apps. */
+  selectedKey: string | null;
+  onSelect: (app: string | undefined, testId: string) => void;
+  onRefreshTest: (app: string | undefined, testId: string) => void;
+  /** `testKey` of every row being refreshed. */
+  pendingKeys: ReadonlySet<string>;
   /** Live claims by (app, testId). */
   claims: Map<string, Claim[]>;
   identityOf: (ownerId: string) => string;
@@ -76,10 +78,10 @@ interface Props {
 
 export function TestList({
   views,
-  selectedTestId,
+  selectedKey,
   onSelect,
   onRefreshTest,
-  refreshingTestId,
+  pendingKeys,
   claims,
   identityOf,
 }: Props) {
@@ -139,20 +141,22 @@ export function TestList({
       <tbody>
         {sorted.map((v) => {
           const tc = v.testCase;
-          const isSelected = tc.testId === selectedTestId;
-          const claimed = claims.get(testKey(tc.app, tc.testId));
+          const key = testKey(tc.app, tc.testId);
+          const isSelected = key === selectedKey;
+          const isPending = pendingKeys.has(key);
+          const claimed = claims.get(key);
           return (
             <tr
               key={tc.documentId}
               className={`test-row ${isSelected ? 'selected' : ''}`}
-              onClick={() => onSelect(tc.testId)}
+              onClick={() => onSelect(tc.app, tc.testId)}
               tabIndex={0}
               role="button"
               aria-pressed={isSelected}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
-                  onSelect(tc.testId);
+                  onSelect(tc.app, tc.testId);
                 }
               }}
             >
@@ -178,13 +182,13 @@ export function TestList({
               <td className="actions">
                 <button
                   type="button"
-                  className={`row-refresh ${refreshingTestId === tc.testId ? 'spinning' : ''}`}
+                  className={`row-refresh ${isPending ? 'spinning' : ''}`}
                   title={`Refresh ${tc.testId}`}
                   aria-label={`Refresh ${tc.testId}`}
-                  disabled={refreshingTestId === tc.testId}
+                  disabled={isPending}
                   onClick={(e) => {
                     e.stopPropagation();
-                    onRefreshTest(tc.testId);
+                    onRefreshTest(tc.app, tc.testId);
                   }}
                 >
                   ↻

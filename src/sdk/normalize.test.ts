@@ -253,3 +253,27 @@ describe('normalizeTestRun session id', () => {
     expect(normalizeTestRun('r', { properties: { testId: 'A' } })!.sessionId).toBeUndefined();
   });
 });
+
+describe('verbatim contract strings', () => {
+  it('keeps build and test ids exactly as written, on runs and cases', () => {
+    const run = normalizeTestRun('r', { properties: { testId: ' A-1', buildRef: 'dev ' } })!;
+    expect([run.testId, run.buildRef]).toEqual([' A-1', 'dev ']);
+    expect(normalizeTestCase('c', { properties: { testId: 'A-1 ' } })!.testId).toBe('A-1 ');
+  });
+
+  it('keeps them on sessions, splitting the test list literally at commas', () => {
+    const session = normalizeTestSession('s', {
+      properties: {
+        agent: 'a',
+        app: 0,
+        status: 'active',
+        buildRef: 'dev ',
+        testIds: 'A, B,C ',
+        currentTestId: ' B',
+      },
+    })!;
+    expect(session.buildRef).toBe('dev ');
+    expect(session.testIds).toEqual(['A', ' B', 'C ']);
+    expect(session.currentTestId).toBe(' B');
+  });
+});

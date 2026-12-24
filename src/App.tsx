@@ -3,6 +3,8 @@ import type { AppConfig } from './config';
 import { isConfigured, loadConfig } from './config';
 import { resetConnections } from './sdk/client';
 import { useQaData } from './data/useQaData';
+import { watchChainStale } from './data/chainStale';
+import { bindSelection, toggleSelection, type Selection } from './data/selection';
 import {
   applyFilters,
   buildMatrix,
@@ -18,7 +20,6 @@ import {
   scopeTestIds,
   sessionProgress,
   sessionState,
-  STALE_CHAIN_MS,
   testKey,
 } from './data/sessions';
 import { runsLoaded } from './data/qaStore';
@@ -33,13 +34,6 @@ import { SettingsPanel } from './components/SettingsPanel';
 
 const APP_LS_KEY = 'qa-dashboard.lastApp';
 
-/** Test ids repeat across apps, so a selected test is the pair. A link without
- *  `&app=` means the test in the app being shown. */
-interface Selection {
-  testId: string;
-  app: string | null;
-}
-
 /** Deep link: ?test=CORE-05&app=SwiftExampleApp */
 function linkedSelection(): Selection | null {
   try {
@@ -52,6 +46,13 @@ function linkedSelection(): Selection | null {
 }
 
 const NO_CLAIMS = new Map<string, never[]>();
+
+/** Whether the block shown has grown old, rechecked as time passes. */
+function useChainStale(chainNow: number | undefined): boolean {
+  const [stale, setStale] = useState(false);
+  useEffect(() => watchChainStale(chainNow, setStale, document), [chainNow]);
+  return stale;
+}
 
 function rememberApp(app: string) {
   try {
@@ -101,7 +102,6 @@ export default function App() {
     sessionsSupported,
     sessions,
     chainNow,
-    sessionsFetchedAt,
     admins,
     coverage,
     updatedAt,
@@ -114,7 +114,8 @@ export default function App() {
     autoRefresh,
     setAutoRefresh,
   } = useQaData(config);
-  const [refreshingTestId, setRefreshingTestId] = useState<string | null>(null);
+  // `testKey` of every row being refreshed.
+  const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(new Set());
   const [refreshNote, setRefreshNote] = useState<string | null>(null);
   const ready = status === 'ready';
 
@@ -124,17 +125,18 @@ export default function App() {
   }, []);
 
   const onRefreshTest = useCallback(
-    async (testId: string) => {
-      setRefreshingTestId(testId);
+    async (app: string | undefined, testId: string) => {
+      const key = testKey(app, testId);
+      setPendingKeys((keys) => new Set(keys).add(key));
       try {
-        await refreshTest(testId, filters.app);
+        await refreshTest(testId, app);
       } catch {
         showNote('refresh failed');
       } finally {
-        setRefreshingTestId(null);
+        setPendingKeys((keys) => new Set([...keys].filter((k) => k !== key)));
       }
     },
-    [refreshTest, filters.app, showNote],
+    [refreshTest, showNote],
   );
 
   const onRefreshRuns = useCallback(async () => {
@@ -155,14 +157,16 @@ export default function App() {
   );
 
   // When apps are known, ensure the selected app is valid; fall back to the
-  // first available app (never "all").
+  // first available app (never "all"). The open test follows the shown app.
   useEffect(() => {
     if (!options || options.apps.length === 0) return;
     const current = filters.app;
-    if (current && options.apps.includes(current)) return;
-    const fallback = options.apps[0];
-    setFilters((f) => ({ ...f, app: fallback }));
-    rememberApp(fallback);
+    const app = current && options.apps.includes(current) ? current : options.apps[0];
+    if (app !== current) {
+      setFilters((f) => ({ ...f, app }));
+      rememberApp(app);
+    }
+    setSelected((cur) => bindSelection(cur, app));
   }, [options, filters.app]);
 
   const views = useMemo(() => {
@@ -178,9 +182,15 @@ export default function App() {
   const matrix = useMemo(() => buildMatrix(views), [views]);
   const filtered = useMemo(() => applyFilters(views, filters), [views, filters]);
 
-  const isSelected = (testId: string, app: string | undefined) =>
-    selected?.testId === testId && (selected.app === null || selected.app === app);
-  const selectedView = views.find((v) => isSelected(v.testCase.testId, v.testCase.app)) ?? null;
+  const selectedView =
+    views.find(
+      (v) =>
+        v.testCase.testId === selected?.testId &&
+        (selected.app === null || v.testCase.app === selected.app),
+    ) ?? null;
+  const selectedKey = selectedView
+    ? testKey(selectedView.testCase.app, selectedView.testCase.testId)
+    : null;
 
   const identityOf = useCallback(
     (ownerId: string) => identityName(ownerId, ownerNames, admins),
@@ -196,7 +206,7 @@ export default function App() {
         now: chainNow,
         network: filters.network,
         buildRef: filters.buildRef,
-        runsLoaded: (session) => runsLoaded(coverage, session),
+        runsLoaded: (session) => runsLoaded(coverage, session, chainNow),
       }),
     [sessions, runs, cases, chainNow, filters.network, filters.buildRef, coverage],
   );
@@ -206,7 +216,7 @@ export default function App() {
       orderSessions(sessions, chainNow).map((session) => ({
         session,
         state: sessionState(session, chainNow),
-        progress: runsLoaded(coverage, session)
+        progress: runsLoaded(coverage, session, chainNow)
           ? sessionProgress(session, runs, scopeTestIds(session, cases))
           : null,
         identity: identityOf(session.ownerId),
@@ -219,10 +229,7 @@ export default function App() {
     [sessions],
   );
 
-  const chainStale =
-    chainNow !== undefined &&
-    sessionsFetchedAt !== undefined &&
-    sessionsFetchedAt - chainNow > STALE_CHAIN_MS;
+  const chainStale = useChainStale(chainNow);
 
   const onSelectCell = useCallback((tier: Filters['tier'], category: Filters['category']) => {
     setFilters((f) =>
@@ -372,16 +379,10 @@ export default function App() {
               <div className="list-wrap">
                 <TestList
                   views={filtered}
-                  selectedTestId={selectedView?.testCase.testId ?? null}
-                  onSelect={(testId) =>
-                    setSelected((cur) =>
-                      cur && isSelected(testId, filters.app ?? undefined)
-                        ? null
-                        : { testId, app: filters.app },
-                    )
-                  }
+                  selectedKey={selectedKey}
+                  onSelect={(app, testId) => setSelected((cur) => toggleSelection(cur, app, testId))}
                   onRefreshTest={onRefreshTest}
-                  refreshingTestId={refreshingTestId}
+                  pendingKeys={pendingKeys}
                   claims={liveSessions ? claims : NO_CLAIMS}
                   identityOf={identityOf}
                 />
@@ -402,11 +403,7 @@ export default function App() {
           <RunHistory
             view={selectedView}
             identityOf={identityOf}
-            claims={
-              (liveSessions &&
-                claims.get(testKey(selectedView.testCase.app, selectedView.testCase.testId))) ||
-              []
-            }
+            claims={(liveSessions && selectedKey && claims.get(selectedKey)) || []}
             sessions={sessionsById}
             onClose={() => setSelected(null)}
           />

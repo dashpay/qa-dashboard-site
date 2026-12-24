@@ -5,7 +5,7 @@ import type { TestCase, TestRun, TestSession } from '../sdk/types';
 
 export const STALE_CHAIN_MS = 10 * 60_000;
 
-export type SessionState = 'live' | 'expired' | 'completed' | 'abandoned';
+export type SessionState = 'live' | 'unknown' | 'expired' | 'completed' | 'abandoned';
 
 export interface SessionProgress {
   planned: number;
@@ -45,19 +45,36 @@ function compareIds(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** Undefined when the lease state is unknown. */
+/** Equal builds, or hex prefixes of one another of at least seven characters. */
+export function sameBuild(a: string, b: string): boolean {
+  if (a === b) return true;
+  const hex = /^[a-f0-9]{7,}$/i;
+  if (!hex.test(a) || !hex.test(b)) return false;
+  const [x, y] = [a.toLowerCase(), b.toLowerCase()];
+  return x.startsWith(y) || y.startsWith(x);
+}
+
+/** Undefined when the lease times are missing or unusable. */
 export function sessionExpiresAt(session: TestSession): number | undefined {
   const { heartbeatAt, ttlMinutes } = session;
   if (heartbeatAt === undefined || ttlMinutes === undefined) return undefined;
-  return heartbeatAt + ttlMinutes * 60_000;
+  const expiresAt = heartbeatAt + ttlMinutes * 60_000;
+  return Number.isFinite(expiresAt) ? expiresAt : undefined;
 }
 
-/** `now` is block time. An unknown lease state counts as held, never as free. */
+/** `now` is block time. */
 export function sessionState(session: TestSession, now: number | undefined): SessionState {
   if (session.status !== 'active') return session.status;
   const expiresAt = sessionExpiresAt(session);
-  if (expiresAt === undefined || now === undefined) return 'live';
+  if (expiresAt === undefined || now === undefined || !Number.isFinite(now)) return 'unknown';
   return now < expiresAt ? 'live' : 'expired';
+}
+
+/** Whether a session still claims its tests: an unknown lease counts as held,
+ *  never as free. */
+export function isHeld(session: TestSession, now: number | undefined): boolean {
+  const state = sessionState(session, now);
+  return state === 'live' || state === 'unknown';
 }
 
 /** Catalog test ids a session covers. An explicit list wins over tier/category. */
@@ -84,9 +101,14 @@ export function scopeLabel(session: TestSession): string {
   return filters.length > 0 ? filters.join(' · ') : 'Whole app';
 }
 
-/** Runs that carry this session's id and were signed by its owner. */
+/** Runs that carry this session's id, were signed by its owner, and are no
+ *  older than the session: the reference is not checked by the platform. */
 function recordedRuns(session: TestSession, runs: TestRun[]): TestRun[] {
-  return runs.filter((r) => r.sessionId === session.documentId && r.ownerId === session.ownerId);
+  const { documentId, ownerId, startedAt } = session;
+  if (startedAt === undefined) return [];
+  return runs.filter(
+    (r) => r.sessionId === documentId && r.ownerId === ownerId && r.executedAt >= startedAt,
+  );
 }
 
 function countsFor(session: TestSession, run: TestRun, scope: Set<string>): boolean {
@@ -143,7 +165,7 @@ function byStart(a: TestSession, b: TestSession): number {
 }
 
 /**
- * What live sessions claim, per (app, testId): "in progress" for the current
+ * What held sessions claim, per (app, testId): "in progress" for the current
  * test, "claimed" for a test in scope with no run in that session yet. Each
  * list is ordered "in progress" first, then oldest.
  */
@@ -162,9 +184,9 @@ export function buildClaims(
   };
 
   for (const session of sessions) {
-    if (sessionState(session, context.now) !== 'live') continue;
+    if (!isHeld(session, context.now)) continue;
     if (context.network && session.network !== context.network) continue;
-    if (context.buildRef && session.buildRef !== context.buildRef) continue;
+    if (context.buildRef && !sameBuild(context.buildRef, session.buildRef)) continue;
 
     const current = session.currentTestId;
     if (current !== undefined) add(current, { kind: 'progress', session });
@@ -184,9 +206,9 @@ export function buildClaims(
   return claims;
 }
 
-/** Active sessions for display: live by start time, then expired ones. */
+/** Active sessions for display: held ones by start time, then expired ones. */
 export function orderSessions(sessions: TestSession[], now: number | undefined): TestSession[] {
-  const rank = (s: TestSession) => (sessionState(s, now) === 'live' ? 0 : 1);
+  const rank = (s: TestSession) => (isHeld(s, now) ? 0 : 1);
   return sessions
     .filter((s) => s.status === 'active')
     .sort((a, b) => rank(a) - rank(b) || byStart(a, b));

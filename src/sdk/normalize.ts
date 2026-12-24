@@ -40,6 +40,13 @@ function pickString(props: Record<string, unknown>, keys: string[]): string | un
   return trimmed === '' ? undefined : trimmed;
 }
 
+/** A string exactly as the contract holds it. Build refs and test ids are
+ *  compared character for character, so they are never trimmed. */
+function pickVerbatim(props: Record<string, unknown>, keys: string[]): string | undefined {
+  const v = pick(props, keys);
+  return v === undefined ? undefined : String(v);
+}
+
 /**
  * Resolve a normalized (v3+) integer FK code to its display name via a lookup
  * map. Non-numeric values (older string-typed contracts) pass through.
@@ -108,7 +115,7 @@ export function normalizeTestCase(
   lookups?: Lookups,
 ): TestCase | null {
   const props = doc.properties ?? {};
-  const testId = pickString(props, ['testId', 'testCaseId', 'caseId', 'id', 'code']);
+  const testId = pickVerbatim(props, ['testId', 'testCaseId', 'caseId', 'id', 'code']);
   if (!testId) return null; // a test case without an id is unusable
   return {
     documentId,
@@ -153,7 +160,7 @@ export function normalizeTestRun(
   lookups?: Lookups,
 ): TestRun | null {
   const props = doc.properties ?? {};
-  const testId = pickString(props, ['testId', 'testCaseId', 'caseId', 'case', 'code']);
+  const testId = pickVerbatim(props, ['testId', 'testCaseId', 'caseId', 'case', 'code']);
   if (!testId) return null;
 
   // The contract stores a single `evidence` field (txid / URL / path). Classify
@@ -181,8 +188,7 @@ export function normalizeTestRun(
     result: normalizeResult(pickString(props, ['result', 'outcome', 'status', 'verdict'])),
     network: normalizeNetwork(pickString(props, ['network', 'net'])) ?? null,
     app: resolveCode(pickString(props, ['app']), lookups?.app),
-    buildRef:
-      pickString(props, ['buildRef', 'build', 'commit', 'sha', 'version']) ?? null,
+    buildRef: pickVerbatim(props, ['buildRef', 'build', 'commit', 'sha', 'version']) ?? null,
     device: pickString(props, ['device', 'simulator']),
     notes: pickString(props, ['notes', 'message', 'detail', 'details', 'summary']),
     blockerReason: pickString(props, ['blockerReason', 'blocker', 'reason']),
@@ -216,21 +222,21 @@ export function normalizeTestSession(
   const status = pickString(props, ['status']);
   if (!agent || app === undefined || !status || !SESSION_STATUSES.includes(status)) return null;
 
-  const testIds = pickString(props, ['testIds']);
+  const testIds = pickVerbatim(props, ['testIds']);
   const session: TestSession = {
     documentId,
     ownerId: doc.ownerId ? String(doc.ownerId) : '',
     agent,
     app,
     network: normalizeNetwork(pickString(props, ['network'])) ?? '',
-    buildRef: pickString(props, ['buildRef']) ?? '',
+    buildRef: pickVerbatim(props, ['buildRef']) ?? '',
     status: status as TestSession['status'],
     ttlMinutes: toInt(props.ttlMinutes),
     plannedCount: toInt(props.plannedCount) ?? 0,
     tier: resolveCode(pickString(props, ['tier']), lookups?.tier),
     category: resolveCode(pickString(props, ['category']), lookups?.category),
-    testIds: testIds ? parseTags(testIds) : undefined,
-    currentTestId: pickString(props, ['currentTestId']),
+    testIds: testIds?.split(','),
+    currentTestId: pickVerbatim(props, ['currentTestId']),
     device: pickString(props, ['device']),
     note: pickString(props, ['note']),
     startedAt: toMs(doc.createdAt),

@@ -11,17 +11,22 @@ import {
   scanTestRuns,
   supportsSessions,
 } from '../sdk/documents';
+import type { Pacer } from '../sdk/pacer';
 import type { QaSource } from './qaStore';
 
-export function createSource(config: AppConfig): QaSource {
+/** `pacer` overrides the page's shared request budget, for tests. */
+export function createSource(config: AppConfig, pacer?: Pacer): QaSource {
+  const read = (signal: AbortSignal) => ({ signal, pacer });
   return {
-    fetchLookups: () => fetchLookups(config),
-    fetchCases: (lookups) => fetchTestCases(config, lookups),
-    fetchAllRuns: (lookups) => scanTestRuns(config, lookups),
-    fetchRunsByOwner: (owner, from, lookups) => fetchRunsByOwner(config, owner, from, lookups),
-    fetchRunsForTest: (testId, lookups, app) => fetchRunsForTest(config, testId, lookups, app),
-    supportsSessions: () => supportsSessions(config),
-    fetchSessions: (lookups) => fetchSessions(config, lookups),
-    fetchAdmins: () => fetchAdmins(config),
+    fetchLookups: (signal) => fetchLookups(config, read(signal)),
+    fetchCases: (lookups, signal) => fetchTestCases(config, lookups, read(signal)),
+    fetchAllRuns: (lookups, signal) => scanTestRuns(config, lookups, read(signal)),
+    fetchRunsByOwner: (owner, from, lookups, signal) =>
+      fetchRunsByOwner(config, owner, from, lookups, read(signal)),
+    fetchRunsForTest: (testId, lookups, app, signal) =>
+      fetchRunsForTest(config, testId, lookups, app, read(signal)),
+    supportsSessions: (signal) => supportsSessions(config, read(signal)),
+    fetchSessions: (lookups, signal) => fetchSessions(config, lookups, read(signal)),
+    fetchAdmins: (signal) => fetchAdmins(config, read(signal)),
   };
 }
