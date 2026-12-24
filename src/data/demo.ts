@@ -5,7 +5,7 @@
 // dashboard before the live dash-qa contract is registered, and backs the
 // UI tests. The shape matches the normalised model exactly.
 
-import type { TestCase, TestRun } from '../sdk/types';
+import type { TestCase, TestRun, TestSession } from '../sdk/types';
 
 const DAY = 24 * 60 * 60 * 1000;
 // Fixed base time so the demo is deterministic (no Date.now() at module load).
@@ -144,4 +144,82 @@ export const DEMO_RUNS: TestRun[] = [
 
 export function isDemoContract(contractId: string): boolean {
   return contractId.trim().toLowerCase() === 'demo';
+}
+
+// Sessions are claims that expire, so theirs are the only demo times relative
+// to now.
+
+const MINUTE = 60_000;
+const DEMO_OWNER = '85KjYZLZXA7YZBPyFEjiMaH36xcQpBBZisKGBHF3uKuH';
+
+export const DEMO_ADMINS = new Map([[DEMO_OWNER, 'demo runner']]);
+
+function session(
+  documentId: string,
+  agent: string,
+  startedMinutesAgo: number,
+  renewedMinutesAgo: number,
+  now: number,
+  extra: Pick<TestSession, 'plannedCount'> & Partial<TestSession>,
+): TestSession {
+  return {
+    documentId,
+    ownerId: DEMO_OWNER,
+    agent,
+    app: 'SwiftExampleApp',
+    network: 'testnet',
+    buildRef: B2,
+    status: 'active',
+    ttlMinutes: 30,
+    startedAt: now - startedMinutesAgo * MINUTE,
+    heartbeatAt: now - renewedMinutesAgo * MINUTE,
+    ...extra,
+  };
+}
+
+export function demoSessions(now: number): TestSession[] {
+  return [
+    session('demo-session-live', 'opus/ios-a', 12, 2, now, {
+      category: 'Identity',
+      plannedCount: 3,
+      currentTestId: 'ID-04',
+    }),
+    session('demo-session-claim', 'codex/ios-b', 25, 6, now, { tier: 'Common', plannedCount: 5 }),
+    session('demo-session-expired', 'manual-tester', 180, 120, now, {
+      testIds: ['TOK-08', 'TOK-16'],
+      plannedCount: 2,
+    }),
+  ];
+}
+
+/** The fixed demo runs, plus the ones the demo sessions have recorded. */
+export function demoRuns(now: number): TestRun[] {
+  const recorded = (
+    documentId: string,
+    sessionId: string,
+    testId: string,
+    result: TestRun['result'],
+    minutesAgo: number,
+  ): TestRun => {
+    const executedAt = now - minutesAgo * MINUTE;
+    return {
+      documentId,
+      sessionId,
+      testId,
+      result,
+      network: 'testnet',
+      buildRef: B2,
+      app: 'SwiftExampleApp',
+      ownerId: DEMO_OWNER,
+      executedAt,
+      createdAt: executedAt,
+      raw: {},
+    };
+  };
+  return [
+    ...DEMO_RUNS,
+    recorded('demo-session-run-1', 'demo-session-live', 'ID-01', 'pass', 8),
+    recorded('demo-session-run-2', 'demo-session-claim', 'CORE-10', 'pass', 18),
+    recorded('demo-session-run-3', 'demo-session-claim', 'DPNS-05', 'fail', 9),
+  ];
 }

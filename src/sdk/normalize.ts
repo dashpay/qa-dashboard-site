@@ -6,7 +6,7 @@
 // TEST_PLAN emoji vocabulary are all accepted so a small mismatch with the
 // sibling task's schema degrades gracefully instead of throwing.
 
-import type { ImplStatus, Lookups, RunResult, TestCase, TestRun } from './types';
+import type { ImplStatus, Lookups, RunResult, TestCase, TestRun, TestSession } from './types';
 
 /** Minimal structural view of an Evo SDK Document (avoids importing wasm types). */
 export interface RawDocument {
@@ -38,6 +38,13 @@ function pickString(props: Record<string, unknown>, keys: string[]): string | un
   const s = typeof v === 'string' ? v : String(v);
   const trimmed = s.trim();
   return trimmed === '' ? undefined : trimmed;
+}
+
+/** A string exactly as the contract holds it. Build refs and test ids are
+ *  compared character for character, so they are never trimmed. */
+function pickVerbatim(props: Record<string, unknown>, keys: string[]): string | undefined {
+  const v = pick(props, keys);
+  return v === undefined ? undefined : String(v);
 }
 
 /**
@@ -108,7 +115,7 @@ export function normalizeTestCase(
   lookups?: Lookups,
 ): TestCase | null {
   const props = doc.properties ?? {};
-  const testId = pickString(props, ['testId', 'testCaseId', 'caseId', 'id', 'code']);
+  const testId = pickVerbatim(props, ['testId', 'testCaseId', 'caseId', 'id', 'code']);
   if (!testId) return null; // a test case without an id is unusable
   return {
     documentId,
@@ -147,13 +154,18 @@ function normalizeNetwork(value: string | undefined): string | undefined {
   return /^\d+$/.test(value) ? (NETWORK_NAMES[value] ?? value) : value;
 }
 
+/** The app of a run's stored properties, named by the given lookups. */
+export function runApp(props: Record<string, unknown>, lookups?: Lookups): string | undefined {
+  return resolveCode(pickString(props, ['app']), lookups?.app);
+}
+
 export function normalizeTestRun(
   documentId: string,
   doc: RawDocument,
   lookups?: Lookups,
 ): TestRun | null {
   const props = doc.properties ?? {};
-  const testId = pickString(props, ['testId', 'testCaseId', 'caseId', 'case', 'code']);
+  const testId = pickVerbatim(props, ['testId', 'testCaseId', 'caseId', 'case', 'code']);
   if (!testId) return null;
 
   // The contract stores a single `evidence` field (txid / URL / path). Classify
@@ -180,9 +192,8 @@ export function normalizeTestRun(
     testId,
     result: normalizeResult(pickString(props, ['result', 'outcome', 'status', 'verdict'])),
     network: normalizeNetwork(pickString(props, ['network', 'net'])) ?? null,
-    app: resolveCode(pickString(props, ['app']), lookups?.app),
-    buildRef:
-      pickString(props, ['buildRef', 'build', 'commit', 'sha', 'version']) ?? null,
+    app: runApp(props, lookups),
+    buildRef: pickVerbatim(props, ['buildRef', 'build', 'commit', 'sha', 'version']) ?? null,
     device: pickString(props, ['device', 'simulator']),
     notes: pickString(props, ['notes', 'message', 'detail', 'details', 'summary']),
     blockerReason: pickString(props, ['blockerReason', 'blocker', 'reason']),
@@ -192,6 +203,52 @@ export function normalizeTestRun(
     executedAt,
     createdAt,
     ownerId: doc.ownerId ? String(doc.ownerId) : undefined,
+    // Identifiers in properties arrive as base58 strings.
+    sessionId: pickString(props, ['sessionId']),
     raw: props,
   };
+}
+
+const SESSION_STATUSES: readonly string[] = ['active', 'completed', 'abandoned'];
+
+/** Code 0 is a real value, so only an absent property counts as missing. */
+function toInt(value: unknown): number | undefined {
+  return typeof value === 'number' || typeof value === 'bigint' ? Number(value) : undefined;
+}
+
+export function normalizeTestSession(
+  documentId: string,
+  doc: RawDocument,
+  lookups?: Lookups,
+): TestSession | null {
+  const props = doc.properties ?? {};
+  const agent = pickString(props, ['agent']);
+  const app = resolveCode(pickString(props, ['app']), lookups?.app);
+  const status = pickString(props, ['status']);
+  if (!agent || app === undefined || !status || !SESSION_STATUSES.includes(status)) return null;
+
+  const testIds = pickVerbatim(props, ['testIds']);
+  const session: TestSession = {
+    documentId,
+    ownerId: doc.ownerId ? String(doc.ownerId) : '',
+    agent,
+    app,
+    network: normalizeNetwork(pickString(props, ['network'])) ?? '',
+    buildRef: pickVerbatim(props, ['buildRef']) ?? '',
+    status: status as TestSession['status'],
+    ttlMinutes: toInt(props.ttlMinutes),
+    plannedCount: toInt(props.plannedCount) ?? 0,
+    tier: resolveCode(pickString(props, ['tier']), lookups?.tier),
+    category: resolveCode(pickString(props, ['category']), lookups?.category),
+    testIds: testIds?.split(','),
+    currentTestId: pickVerbatim(props, ['currentTestId']),
+    device: pickString(props, ['device']),
+    note: pickString(props, ['note']),
+    startedAt: toMs(doc.createdAt),
+    heartbeatAt: toMs(doc.updatedAt),
+  };
+  // Leave absent fields out rather than carrying them as `undefined`.
+  return Object.fromEntries(
+    Object.entries(session).filter(([, value]) => value !== undefined),
+  ) as unknown as TestSession;
 }

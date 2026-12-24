@@ -11,6 +11,7 @@ import type {
   Tier,
 } from '../sdk/types';
 import { byKnownOrder, CATEGORY_ORDER, RUN_RESULTS, TIER_ORDER } from '../sdk/types';
+import { compareLatest, testKey } from './sessions';
 
 export interface TestCaseView {
   testCase: TestCase;
@@ -74,15 +75,16 @@ function emptyResultCounts(): Record<RunResult, number> {
   return { pass: 0, fail: 0, blocked: 0, skipped: 0, unknown: 0 };
 }
 
-/** Group runs by testId (input is expected newest-first; we re-sort defensively). */
+/** Group runs by test, (app, testId), newest first. */
 export function groupRunsByTest(runs: TestRun[]): Map<string, TestRun[]> {
   const byTest = new Map<string, TestRun[]>();
   for (const run of runs) {
-    const list = byTest.get(run.testId);
+    const key = testKey(run.app, run.testId);
+    const list = byTest.get(key);
     if (list) list.push(run);
-    else byTest.set(run.testId, [run]);
+    else byTest.set(key, [run]);
   }
-  for (const list of byTest.values()) list.sort((a, b) => b.executedAt - a.executedAt);
+  for (const list of byTest.values()) list.sort((a, b) => compareLatest(b, a));
   return byTest;
 }
 
@@ -140,7 +142,7 @@ export function buildViews(
   const views: TestCaseView[] = [];
 
   for (const testCase of scopedCases) {
-    const history = byTest.get(testCase.testId) ?? [];
+    const history = byTest.get(testKey(testCase.app, testCase.testId)) ?? [];
     const latestRun = history[0] ?? null;
     views.push({
       testCase,
@@ -252,18 +254,15 @@ export function buildSummary(views: TestCaseView[]): Summary {
 
 export { RUN_RESULTS };
 
-/** Union runs by document id (append-only log → new docs are new runs).
- *  When `replace` is set, that test's existing runs are dropped first; with an
- *  app, only that app's, since test ids repeat across apps. */
-export function mergeRuns(
-  prev: TestRun[],
-  incoming: TestRun[],
-  replace?: { testId: string; app?: string },
-): TestRun[] {
-  const base = replace
-    ? prev.filter((r) => !(r.testId === replace.testId && (!replace.app || r.app === replace.app)))
-    : prev;
-  const byId = new Map(base.map((r) => [r.documentId, r]));
+/** Drop every filter except the app, which scopes the whole page. */
+export function clearFilters(filters: Filters): Filters {
+  return { ...EMPTY_FILTERS, app: filters.app };
+}
+
+/** Union runs by document id, newest first. Runs cannot change or be deleted,
+ *  so no response ever removes one. */
+export function mergeRuns(prev: TestRun[], incoming: TestRun[]): TestRun[] {
+  const byId = new Map(prev.map((r) => [r.documentId, r]));
   for (const r of incoming) byId.set(r.documentId, r);
-  return [...byId.values()].sort((a, b) => b.executedAt - a.executedAt);
+  return [...byId.values()].sort((a, b) => compareLatest(b, a));
 }

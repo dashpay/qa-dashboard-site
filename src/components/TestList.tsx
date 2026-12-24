@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import type { TestCaseView } from '../data/compute';
 import { ImplBadge, ResultBadge, TagChips } from './badges';
+import { ClaimBadge } from './claims';
+import { testKey, type Claim } from '../data/sessions';
 import { formatRelative } from '../format';
 import type { ImplStatus, RunResult } from '../sdk/types';
 import { CATEGORY_ORDER, LAYER_ORDER, TIER_ORDER } from '../sdk/types';
@@ -63,13 +65,26 @@ function compareBy(key: SortKey, a: TestCaseView, b: TestCaseView): number {
 
 interface Props {
   views: TestCaseView[];
-  selectedTestId: string | null;
-  onSelect: (testId: string) => void;
-  onRefreshTest: (testId: string) => void;
-  refreshingTestId: string | null;
+  /** `testKey` of the open row: ids repeat across apps. */
+  selectedKey: string | null;
+  onSelect: (app: string | undefined, testId: string) => void;
+  onRefreshTest: (app: string | undefined, testId: string) => void;
+  /** `testKey` of every row being refreshed. */
+  pendingKeys: ReadonlySet<string>;
+  /** Live claims by (app, testId). */
+  claims: Map<string, Claim[]>;
+  identityOf: (ownerId: string) => string;
 }
 
-export function TestList({ views, selectedTestId, onSelect, onRefreshTest, refreshingTestId }: Props) {
+export function TestList({
+  views,
+  selectedKey,
+  onSelect,
+  onRefreshTest,
+  pendingKeys,
+  claims,
+  identityOf,
+}: Props) {
   const [sortKey, setSortKey] = useState<SortKey>('testId');
   const [sortDir, setSortDir] = useState<SortDir>('asc');
 
@@ -126,25 +141,29 @@ export function TestList({ views, selectedTestId, onSelect, onRefreshTest, refre
       <tbody>
         {sorted.map((v) => {
           const tc = v.testCase;
-          const isSelected = tc.testId === selectedTestId;
+          const key = testKey(tc.app, tc.testId);
+          const isSelected = key === selectedKey;
+          const isPending = pendingKeys.has(key);
+          const claimed = claims.get(key);
           return (
             <tr
               key={tc.documentId}
               className={`test-row ${isSelected ? 'selected' : ''}`}
-              onClick={() => onSelect(tc.testId)}
+              onClick={() => onSelect(tc.app, tc.testId)}
               tabIndex={0}
               role="button"
               aria-pressed={isSelected}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
-                  onSelect(tc.testId);
+                  onSelect(tc.app, tc.testId);
                 }
               }}
             >
               <td>
                 <span className="test-id">{tc.testId}</span>
                 <span className="test-title">{tc.title}</span>
+                {claimed && <ClaimBadge claims={claimed} identityOf={identityOf} />}
               </td>
               <td>{tc.tier ?? '—'}</td>
               <td>{tc.layer ?? '—'}</td>
@@ -163,13 +182,13 @@ export function TestList({ views, selectedTestId, onSelect, onRefreshTest, refre
               <td className="actions">
                 <button
                   type="button"
-                  className={`row-refresh ${refreshingTestId === tc.testId ? 'spinning' : ''}`}
+                  className={`row-refresh ${isPending ? 'spinning' : ''}`}
                   title={`Refresh ${tc.testId}`}
                   aria-label={`Refresh ${tc.testId}`}
-                  disabled={refreshingTestId === tc.testId}
+                  disabled={isPending}
                   onClick={(e) => {
                     e.stopPropagation();
-                    onRefreshTest(tc.testId);
+                    onRefreshTest(tc.app, tc.testId);
                   }}
                 >
                   ↻

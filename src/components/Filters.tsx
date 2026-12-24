@@ -1,5 +1,5 @@
 import type { Filters, FilterOptions } from '../data/compute';
-import { EMPTY_FILTERS } from '../data/compute';
+import { clearFilters, EMPTY_FILTERS } from '../data/compute';
 import type { ImplStatus, RunResult } from '../sdk/types';
 import { IMPL_STATUS_LABEL, RESULT_LABEL, RUN_RESULTS } from '../sdk/types';
 
@@ -36,7 +36,8 @@ export function FilterBar({
   const set = <K extends keyof Filters>(key: K, value: Filters[K]) =>
     onChange({ ...filters, [key]: value });
 
-  const isFiltered = JSON.stringify(filters) !== JSON.stringify(EMPTY_FILTERS);
+  // The app is the scope of the page, not a filter to clear.
+  const isFiltered = JSON.stringify({ ...filters, app: null }) !== JSON.stringify(EMPTY_FILTERS);
 
   return (
     <section className="filters" aria-label="Filters">
@@ -108,7 +109,7 @@ export function FilterBar({
         {refreshing ? 'Refreshing…' : '↻ Refresh runs'}
       </button>
       {isFiltered && (
-        <button type="button" className="link-button" onClick={() => onChange(EMPTY_FILTERS)}>
+        <button type="button" className="link-button" onClick={() => onChange(clearFilters(filters))}>
           Clear
         </button>
       )}

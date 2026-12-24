@@ -1,16 +1,24 @@
 import type { TestCaseView } from '../data/compute';
 import { ImplBadge, ResultBadge } from './badges';
 import { Evidence } from './EvidenceLink';
-import { formatTimestamp, ownerLabel, truncateMiddle } from '../format';
+import { formatTimestamp, truncateMiddle } from '../format';
+import type { Claim } from '../data/sessions';
+import type { TestSession } from '../sdk/types';
+import { CLAIM_LABEL, describeClaim } from './claims';
+import { Elapsed } from './Elapsed';
 
 interface Props {
   view: TestCaseView | null;
-  ownerNames: Map<string, string>;
+  identityOf: (ownerId: string) => string;
+  /** Live claims on this test. */
+  claims: Claim[];
+  /** Loaded sessions by document id, to name the agent behind a run. */
+  sessions: Map<string, TestSession>;
   onClose: () => void;
 }
 
 /** Drill-in panel: the full run history for one test case. */
-export function RunHistory({ view, ownerNames, onClose }: Props) {
+export function RunHistory({ view, identityOf, claims, sessions, onClose }: Props) {
   if (!view) return null;
   const tc = view.testCase;
 
@@ -27,6 +35,27 @@ export function RunHistory({ view, ownerNames, onClose }: Props) {
           ✕
         </button>
       </div>
+
+      {claims.map((claim) => (
+        <p
+          key={claim.session.documentId}
+          className={`claim-line claim-${claim.kind}`}
+          title={describeClaim(claim, identityOf(claim.session.ownerId))}
+        >
+          <strong>
+            {CLAIM_LABEL[claim.kind]} by {claim.session.agent}
+          </strong>
+          <span>
+            {identityOf(claim.session.ownerId)} · {claim.session.buildRef} · {claim.session.network}
+            {claim.session.startedAt !== undefined && (
+              <>
+                {' · '}
+                <Elapsed since={claim.session.startedAt} />
+              </>
+            )}
+          </span>
+        </p>
+      ))}
 
       <dl className="meta-grid">
         <div>
@@ -74,41 +103,47 @@ export function RunHistory({ view, ownerNames, onClose }: Props) {
 
       <h3 className="drawer-section">Run history ({view.history.length})</h3>
       {view.history.length === 0 ? (
-        <p className="muted">No runs recorded for this test in the loaded window.</p>
+        <p className="muted">No runs recorded for this test.</p>
       ) : (
         <ul className="run-history">
-          {view.history.map((run) => (
-            <li key={run.documentId} className="run-item">
-              <div className="run-item-head">
-                <ResultBadge result={run.result} />
-                <span className="run-when" title={formatTimestamp(run.executedAt)}>
-                  {formatTimestamp(run.executedAt)}
-                </span>
-              </div>
-              <div className="run-item-meta">
-                {run.network && <span className="chip">{run.network}</span>}
-                {run.buildRef && (
-                  <span className="chip mono" title={run.buildRef}>
-                    {truncateMiddle(run.buildRef, 12, 8)}
+          {view.history.map((run) => {
+            const session = run.sessionId ? sessions.get(run.sessionId) : undefined;
+            // Only the session's owner can record under it.
+            const agent = session?.ownerId === run.ownerId ? session?.agent : undefined;
+            return (
+              <li key={run.documentId} className="run-item">
+                <div className="run-item-head">
+                  <ResultBadge result={run.result} />
+                  <span className="run-when" title={formatTimestamp(run.executedAt)}>
+                    {formatTimestamp(run.executedAt)}
                   </span>
+                </div>
+                <div className="run-item-meta">
+                  {run.network && <span className="chip">{run.network}</span>}
+                  {run.buildRef && (
+                    <span className="chip mono" title={run.buildRef}>
+                      {truncateMiddle(run.buildRef, 12, 8)}
+                    </span>
+                  )}
+                  {run.app && <span className="chip subtle">{run.app}</span>}
+                  {agent && <span className="chip">agent {agent}</span>}
+                  {run.ownerId && (
+                    <span className="chip subtle" title={run.ownerId}>
+                      by {identityOf(run.ownerId)}
+                    </span>
+                  )}
+                  {run.device && <span className="chip subtle">{run.device}</span>}
+                  <Evidence run={run} />
+                </div>
+                {run.blockerReason && (
+                  <p className="run-notes">
+                    <strong>Blocked:</strong> {run.blockerReason}
+                  </p>
                 )}
-                {run.app && <span className="chip subtle">{run.app}</span>}
-                {run.ownerId && (
-                  <span className="chip subtle" title={run.ownerId}>
-                    by {ownerLabel(run.ownerId, ownerNames)}
-                  </span>
-                )}
-                {run.device && <span className="chip subtle">{run.device}</span>}
-                <Evidence run={run} />
-              </div>
-              {run.blockerReason && (
-                <p className="run-notes">
-                  <strong>Blocked:</strong> {run.blockerReason}
-                </p>
-              )}
-              {run.notes && <p className="run-notes">{run.notes}</p>}
-            </li>
-          ))}
+                {run.notes && <p className="run-notes">{run.notes}</p>}
+              </li>
+            );
+          })}
         </ul>
       )}
     </aside>

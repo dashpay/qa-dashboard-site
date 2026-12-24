@@ -1,60 +1,66 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { AppConfig } from '../config';
 import { isConfigured } from '../config';
-import {
-  fetchLookups,
-  fetchRunsForTest,
-  fetchTestCases,
-  fetchTestRuns,
-  resolveOwnerNames,
-} from '../sdk/documents';
-import type { Lookups, TestCase, TestRun } from '../sdk/types';
-import { mergeRuns } from './compute';
+import { resolveOwnerNames } from '../sdk/documents';
+import { createPoller, type Poller } from './poller';
+import { createQaStore, type QaState, type QaStore } from './qaStore';
+import { createSource } from './source';
 
-export interface QaData {
-  cases: TestCase[];
-  runs: TestRun[];
-  loadedAt: number;
-}
+const AUTO_REFRESH_LS_KEY = 'qa-dashboard.autoRefresh';
 
-export type LoadStatus = 'idle' | 'loading' | 'ready' | 'error';
+const IDLE: QaState = {
+  status: 'idle',
+  error: null,
+  cases: [],
+  runs: [],
+  historyComplete: true,
+  sessionsSupported: null,
+  sessions: [],
+  chainNow: undefined,
+  admins: new Map(),
+  coverage: new Map(),
+  updatedAt: undefined,
+  refreshFailed: false,
+};
 
-export interface UseQaDataResult {
-  status: LoadStatus;
-  data: QaData | null;
-  error: Error | null;
-  /** Full reload (cases + lookups + runs), with a loading state. */
+export interface UseQaDataResult extends QaState {
+  /** Start over, with a loading state. For a load that failed. */
   reload: () => void;
-  /** Re-fetch all runs and merge any added since the last check (no reload flash). */
-  refreshRuns: () => Promise<number>;
+  /** Full scan of runs and catalog, merged into what is shown. */
+  refreshRuns: () => Promise<{ added: number; complete: boolean }>;
   /** Re-fetch one test's runs (in one app, when given) and merge them in. */
   refreshTest: (testId: string, app?: string | null) => Promise<void>;
-  /** True while a runs/test refresh is in flight. */
+  /** True while a manual refresh is in flight. */
   refreshing: boolean;
   /** Resolved owner id → DPNS username (only ids that have a name). */
   ownerNames: Map<string, string>;
+  autoRefresh: boolean;
+  setAutoRefresh: (on: boolean) => void;
+}
+
+function storedAutoRefresh(): boolean {
+  try {
+    return localStorage.getItem(AUTO_REFRESH_LS_KEY) !== 'off';
+  } catch {
+    return true;
+  }
 }
 
 /**
- * Load the dash-qa data set (test cases + recent runs) for the given config.
- * Re-runs whenever the contract id / network changes.
+ * Load the dash-qa data set for the given config and keep it current while the
+ * page is visible. Starts over whenever the contract id / network changes.
  */
 export function useQaData(config: AppConfig | null): UseQaDataResult {
-  const [status, setStatus] = useState<LoadStatus>('idle');
-  const [data, setData] = useState<QaData | null>(null);
-  const [error, setError] = useState<Error | null>(null);
+  const [store, setStore] = useState<QaStore | null>(null);
   const [nonce, setNonce] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [ownerNames, setOwnerNames] = useState<Map<string, string>>(new Map());
-
-  // Refs so refresh callbacks read current state without re-creating themselves.
-  const lookupsRef = useRef<Lookups | null>(null);
-  const dataRef = useRef<QaData | null>(null);
-  dataRef.current = data;
+  const [autoRefresh, setAutoRefreshState] = useState(storedAutoRefresh);
+  const pollerRef = useRef<Poller | null>(null);
   // Owner ids we've already tried to resolve (so nameless owners aren't re-queried).
   const ownerTriedRef = useRef<Set<string>>(new Set());
-
-  const reload = useCallback(() => setNonce((n) => n + 1), []);
+  /** Ends the name lookups of the contract/network that is being left. */
+  const namesRef = useRef(new AbortController());
 
   const key = config ? `${config.network}|${config.devnetName ?? ''}|${config.contractId}` : '';
 
@@ -64,101 +70,110 @@ export function useQaData(config: AppConfig | null): UseQaDataResult {
     ownerTriedRef.current = new Set();
 
     if (!config || !isConfigured(config)) {
-      setStatus('idle');
-      setData(null);
-      setError(null);
-      lookupsRef.current = null;
+      setStore(null);
       return;
     }
-
-    let cancelled = false;
-    setStatus('loading');
-    setError(null);
-
-    (async () => {
-      try {
-        // Lookups (tier/category/app code→name) first, so normalised v3+
-        // contracts resolve FK codes; empty for older string-typed contracts.
-        const lookups = await fetchLookups(config);
-        const [cases, runs] = await Promise.all([
-          fetchTestCases(config, lookups),
-          fetchTestRuns(config, lookups),
-        ]);
-        if (cancelled) return;
-        lookupsRef.current = lookups;
-        setData({ cases, runs, loadedAt: Date.now() });
-        setStatus('ready');
-      } catch (err) {
-        if (cancelled) return;
-        setError(err instanceof Error ? err : new Error(String(err)));
-        setStatus('error');
-      }
-    })();
-
+    namesRef.current = new AbortController();
+    const names = namesRef.current;
+    const next = createQaStore(createSource(config));
+    setStore(next);
+    void next.load();
     return () => {
-      cancelled = true;
+      names.abort();
+      next.dispose();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, nonce]);
 
-  const refreshRuns = useCallback(async (): Promise<number> => {
-    if (!config || !isConfigured(config) || !dataRef.current) return 0;
+  const subscribe = useCallback(
+    (listener: () => void) => store?.subscribe(listener) ?? (() => {}),
+    [store],
+  );
+  const getState = useCallback(() => store?.getState() ?? IDLE, [store]);
+  const state = useSyncExternalStore(subscribe, getState);
+  const ready = state.status === 'ready';
+
+  const autoRefreshRef = useRef(autoRefresh);
+  autoRefreshRef.current = autoRefresh;
+
+  useEffect(() => {
+    if (!store || !ready) return;
+    const poller = createPoller({
+      poll: (cancelled) => store.poll(cancelled),
+      isVisible: () => document.visibilityState === 'visible',
+    });
+    pollerRef.current = poller;
+    poller.setEnabled(autoRefreshRef.current);
+    const onVisibility = () => poller.visibilityChanged();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      poller.dispose();
+      pollerRef.current = null;
+    };
+  }, [store, ready]);
+
+  const setAutoRefresh = useCallback((on: boolean) => {
+    setAutoRefreshState(on);
+    pollerRef.current?.setEnabled(on);
+    try {
+      localStorage.setItem(AUTO_REFRESH_LS_KEY, on ? 'on' : 'off');
+    } catch {
+      /* not remembered */
+    }
+  }, []);
+
+  const reload = useCallback(() => setNonce((n) => n + 1), []);
+
+  const refreshRuns = useCallback(async () => {
+    if (!store) return { added: 0, complete: true };
     setRefreshing(true);
     try {
-      const incoming = await fetchTestRuns(config, lookupsRef.current ?? undefined);
-      const prev = dataRef.current;
-      if (!prev) return 0;
-      const known = new Set(prev.runs.map((r) => r.documentId));
-      const added = incoming.filter((r) => !known.has(r.documentId)).length;
-      setData({ ...prev, runs: mergeRuns(prev.runs, incoming), loadedAt: Date.now() });
-      return added;
+      const added = await store.reconcile();
+      return { added, complete: !store.getState().refreshFailed };
     } finally {
       setRefreshing(false);
     }
-  }, [config]);
+  }, [store]);
 
   const refreshTest = useCallback(
-    async (testId: string, app?: string | null): Promise<void> => {
-      if (!config || !isConfigured(config) || !dataRef.current) return;
-      setRefreshing(true);
-      try {
-        const scope = app ?? undefined;
-        const incoming = await fetchRunsForTest(config, testId, lookupsRef.current ?? undefined, scope);
-        const prev = dataRef.current;
-        if (!prev) return;
-        setData({
-          ...prev,
-          runs: mergeRuns(prev.runs, incoming, { testId, app: scope }),
-          loadedAt: Date.now(),
-        });
-      } finally {
-        setRefreshing(false);
-      }
+    async (testId: string, app?: string | null) => {
+      await store?.refreshTest(testId, app ?? undefined);
     },
-    [config],
+    [store],
   );
 
-  // Resolve DPNS names for any run owners we haven't tried yet (incl. after refresh).
+  // Resolve DPNS names for any run or session owners we haven't tried yet.
   useEffect(() => {
-    if (!config || !data) return;
-    const ids = [...new Set(data.runs.map((r) => r.ownerId).filter((x): x is string => !!x))];
-    const todo = ids.filter((id) => !ownerTriedRef.current.has(id));
+    if (!config || !ready) return;
+    const ids = new Set<string>();
+    for (const r of state.runs) if (r.ownerId) ids.add(r.ownerId);
+    for (const s of state.sessions) if (s.ownerId) ids.add(s.ownerId);
+    const todo = [...ids].filter((id) => !ownerTriedRef.current.has(id));
     if (todo.length === 0) return;
     todo.forEach((id) => ownerTriedRef.current.add(id));
 
-    let cancelled = false;
-    resolveOwnerNames(config, todo).then((resolved) => {
-      if (cancelled || resolved.size === 0) return;
-      setOwnerNames((prev) => {
-        const next = new Map(prev);
-        for (const [k, v] of resolved) next.set(k, v);
-        return next;
-      });
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [config, data]);
+    const { signal } = namesRef.current;
+    resolveOwnerNames(config, todo, { signal }).then(
+      (resolved) => {
+        // A different contract/network since we asked: these names don't apply.
+        if (signal.aborted || resolved.size === 0) return;
+        setOwnerNames((prev) => new Map([...prev, ...resolved]));
+      },
+      () => {
+        // Aborted; a lookup that merely fails leaves that id without a name.
+      },
+    );
+  }, [config, ready, state.runs, state.sessions]);
 
-  return { status, data, error, reload, refreshRuns, refreshTest, refreshing, ownerNames };
+  return {
+    ...state,
+    reload,
+    refreshRuns,
+    refreshTest,
+    refreshing,
+    ownerNames,
+    autoRefresh,
+    setAutoRefresh,
+  };
 }

@@ -116,7 +116,43 @@ export interface TestRun {
   executedAt: number;
   createdAt?: number;
   ownerId?: string;
+  /** The testSession this run was recorded under, when it was. */
+  sessionId?: string;
   raw: Record<string, unknown>;
+}
+
+export type SessionStatus = 'active' | 'completed' | 'abandoned';
+
+/**
+ * A short-lived public claim: "this agent is testing these tests of this app on
+ * this build". The lease fields are optional because a document without them
+ * has an unknown lease state, which counts as held.
+ */
+export interface TestSession {
+  documentId: string;
+  ownerId: string;
+  /** Who is testing. Several agents can share one identity. */
+  agent: string;
+  app: string;
+  network: string;
+  buildRef: string;
+  status: SessionStatus;
+  /** Lease length, counted from the last write. */
+  ttlMinutes?: number;
+  /** Number of tests in scope when the session started. */
+  plannedCount: number;
+  /** Scope filters. Absent: every tier / category. */
+  tier?: Tier;
+  category?: Category;
+  /** Explicit scope; wins over tier and category. */
+  testIds?: string[];
+  currentTestId?: string;
+  device?: string;
+  note?: string;
+  /** $createdAt, block time in ms. */
+  startedAt?: number;
+  /** $updatedAt, block time in ms. */
+  heartbeatAt?: number;
 }
 
 /**
