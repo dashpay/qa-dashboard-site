@@ -171,11 +171,10 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
     // New names are published only together with a catalog that uses them.
     if (cases.status === 'fulfilled') lookups = candidate;
     const complete = scan.status === 'fulfilled' && scan.value.complete;
+    const scanned = scan.status === 'fulfilled' ? scan.value.runs : [];
     update({
-      runs:
-        scan.status === 'fulfilled'
-          ? mergeRuns(state.runs, scan.value.runs.map(named))
-          : state.runs,
+      // Retained runs too: the scan need not have returned every run shown.
+      runs: mergeRuns(state.runs, scanned).map(named),
       historyComplete: complete,
       cases: cases.status === 'fulfilled' ? cases.value : state.cases,
       sessionsSupported:

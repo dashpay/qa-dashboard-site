@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CONFIG, createFakeChain, deferred, fakeDoc, type Query } from '../test/fakeChain';
+import { buildViews, deriveFilterOptions } from './compute';
 import { createQaStore, runsLoaded } from './qaStore';
 import { createSource } from './source';
 
@@ -690,6 +691,54 @@ describe('a row refresh that overlaps a full scan', () => {
     await store.reconcile();
     expect(store.getState().cases[0].app).toBe('AppX');
     expect(appsOf(store)).toEqual({ r0: 'AppX', new: 'AppX' });
+  });
+
+  /** What the page offers and lists for the resolved app. */
+  function shown(store: ReturnType<typeof newStore>) {
+    const { cases, runs } = store.getState();
+    const views = buildViews(cases, runs, { app: 'AppX', network: null, buildRef: null });
+    return {
+      apps: deriveFilterOptions(cases, runs).apps,
+      cases: views.length,
+      runs: views[0]?.history.map((r) => r.documentId).sort(),
+    };
+  }
+
+  it('renames a row result that landed before a lagging scan resolved the names', async () => {
+    chain.fail = appLookupFails;
+    const store = newStore();
+    await store.load();
+    chain.fail = undefined;
+    chain.docs.testRun.push(runDoc('transient', 'mallory', 0));
+    at(61);
+    const releaseRow = await heldRow(store, '0');
+    // The full scan and the writer reads all come from a block before that run.
+    chain.lag = (q) => (isFullScan(q) || isOwnerRead(q) ? NOON - 1_000 : undefined);
+    const scan = deferred();
+    const others = chain.gate;
+    chain.gate = (q) => (isFullScan(q) ? scan.promise : others?.(q));
+    chain.queries = [];
+    const poll = store.poll();
+    await vi.waitFor(() => expect(chain.queries.some(isFullScan)).toBe(true));
+
+    await releaseRow();
+    expect(appsOf(store)).toEqual({ r0: '0', transient: '0' });
+    scan.release();
+    await poll;
+
+    expect(shown(store)).toEqual({ apps: ['AppX'], cases: 1, runs: ['r0', 'transient'] });
+    expect(store.getState().historyComplete).toBe(true);
+    expect(store.getState().refreshFailed).toBe(false);
+  });
+
+  it('renames retained runs when the run scan fails but the catalog arrives', async () => {
+    chain.fail = appLookupFails;
+    const store = newStore();
+    await store.load();
+    chain.fail = (q) => (isFullScan(q) ? new Error('no runs') : undefined);
+    await store.reconcile();
+    expect(store.getState().historyComplete).toBe(false);
+    expect(shown(store)).toEqual({ apps: ['AppX'], cases: 1, runs: ['r0'] });
   });
 
   it('drops a row result of an earlier generation', async () => {
