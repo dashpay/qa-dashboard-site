@@ -12,7 +12,18 @@ import {
   EMPTY_FILTERS,
   type Filters,
 } from './data/compute';
-import { truncateMiddle } from './format';
+import {
+  buildClaims,
+  orderSessions,
+  scopeTestIds,
+  sessionProgress,
+  sessionState,
+  STALE_CHAIN_MS,
+  testKey,
+} from './data/sessions';
+import { runsLoaded } from './data/qaStore';
+import { identityName, truncateMiddle } from './format';
+import { ActiveRuns, type ActiveRun } from './components/ActiveRuns';
 import { SummaryCounts } from './components/SummaryCounts';
 import { StatusMatrix } from './components/StatusMatrix';
 import { FilterBar } from './components/Filters';
@@ -22,23 +33,46 @@ import { SettingsPanel } from './components/SettingsPanel';
 
 const APP_LS_KEY = 'qa-dashboard.lastApp';
 
+/** Test ids repeat across apps, so a selected test is the pair. A link without
+ *  `&app=` means the test in the app being shown. */
+interface Selection {
+  testId: string;
+  app: string | null;
+}
+
+/** Deep link: ?test=CORE-05&app=SwiftExampleApp */
+function linkedSelection(): Selection | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const testId = params.get('test');
+    return testId ? { testId, app: params.get('app') } : null;
+  } catch {
+    return null;
+  }
+}
+
+const NO_CLAIMS = new Map<string, never[]>();
+
+function rememberApp(app: string) {
+  try {
+    localStorage.setItem(APP_LS_KEY, app);
+  } catch {
+    /* not remembered */
+  }
+}
+
 export default function App() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [configVersion, setConfigVersion] = useState(0);
+  const [selected, setSelected] = useState<Selection | null>(linkedSelection);
   const [filters, setFilters] = useState<Filters>(() => {
+    const linked = linkedSelection()?.app;
+    if (linked) return { ...EMPTY_FILTERS, app: linked };
     try {
       const stored = localStorage.getItem(APP_LS_KEY);
       return stored ? { ...EMPTY_FILTERS, app: stored } : EMPTY_FILTERS;
     } catch {
       return EMPTY_FILTERS;
-    }
-  });
-  // Deep-link support: ?test=CORE-05 opens that test's run history on load.
-  const [selectedTestId, setSelectedTestId] = useState<string | null>(() => {
-    try {
-      return new URLSearchParams(window.location.search).get('test');
-    } catch {
-      return null;
     }
   });
 
@@ -58,32 +92,66 @@ export default function App() {
     setConfigVersion((v) => v + 1);
   }, []);
 
-  const { status, data, error, reload, refreshRuns, refreshTest, refreshing, ownerNames } =
-    useQaData(config);
+  const {
+    status,
+    error,
+    cases,
+    runs,
+    historyComplete,
+    sessionsSupported,
+    sessions,
+    chainNow,
+    sessionsFetchedAt,
+    admins,
+    coverage,
+    updatedAt,
+    refreshFailed,
+    reload,
+    refreshRuns,
+    refreshTest,
+    refreshing,
+    ownerNames,
+    autoRefresh,
+    setAutoRefresh,
+  } = useQaData(config);
   const [refreshingTestId, setRefreshingTestId] = useState<string | null>(null);
   const [refreshNote, setRefreshNote] = useState<string | null>(null);
+  const ready = status === 'ready';
+
+  const showNote = useCallback((note: string) => {
+    setRefreshNote(note);
+    window.setTimeout(() => setRefreshNote(null), 4000);
+  }, []);
 
   const onRefreshTest = useCallback(
     async (testId: string) => {
       setRefreshingTestId(testId);
       try {
         await refreshTest(testId, filters.app);
+      } catch {
+        showNote('refresh failed');
       } finally {
         setRefreshingTestId(null);
       }
     },
-    [refreshTest, filters.app],
+    [refreshTest, filters.app, showNote],
   );
 
   const onRefreshRuns = useCallback(async () => {
-    const added = await refreshRuns();
-    setRefreshNote(added > 0 ? `+${added} new run${added === 1 ? '' : 's'}` : 'up to date');
-    window.setTimeout(() => setRefreshNote(null), 4000);
-  }, [refreshRuns]);
+    const { added, complete } = await refreshRuns();
+    if (!complete) showNote('refresh failed');
+    else showNote(added > 0 ? `+${added} new run${added === 1 ? '' : 's'}` : 'up to date');
+  }, [refreshRuns, showNote]);
+
+  const onSelectApp = useCallback((app: string) => {
+    setFilters((f) => (f.app === app ? f : { ...f, app }));
+    setSelected((cur) => (cur?.app === app ? cur : null));
+    rememberApp(app);
+  }, []);
 
   const options = useMemo(
-    () => (data ? deriveFilterOptions(data.cases, data.runs) : null),
-    [data],
+    () => (ready ? deriveFilterOptions(cases, runs) : null),
+    [ready, cases, runs],
   );
 
   // When apps are known, ensure the selected app is valid; fall back to the
@@ -94,26 +162,67 @@ export default function App() {
     if (current && options.apps.includes(current)) return;
     const fallback = options.apps[0];
     setFilters((f) => ({ ...f, app: fallback }));
-    try { localStorage.setItem(APP_LS_KEY, fallback); } catch { /* */ }
+    rememberApp(fallback);
   }, [options, filters.app]);
 
   const views = useMemo(() => {
-    if (!data) return [];
-    return buildViews(data.cases, data.runs, {
+    if (!ready) return [];
+    return buildViews(cases, runs, {
       app: filters.app,
       network: filters.network,
       buildRef: filters.buildRef,
     });
-  }, [data, filters.app, filters.network, filters.buildRef]);
+  }, [ready, cases, runs, filters.app, filters.network, filters.buildRef]);
 
   const summary = useMemo(() => buildSummary(views), [views]);
   const matrix = useMemo(() => buildMatrix(views), [views]);
   const filtered = useMemo(() => applyFilters(views, filters), [views, filters]);
 
-  const selectedView = useMemo(
-    () => views.find((v) => v.testCase.testId === selectedTestId) ?? null,
-    [views, selectedTestId],
+  const isSelected = (testId: string, app: string | undefined) =>
+    selected?.testId === testId && (selected.app === null || selected.app === app);
+  const selectedView = views.find((v) => isSelected(v.testCase.testId, v.testCase.app)) ?? null;
+
+  const identityOf = useCallback(
+    (ownerId: string) => identityName(ownerId, ownerNames, admins),
+    [ownerNames, admins],
   );
+
+  // A contract without sessions shows no session UI at all.
+  const liveSessions = sessionsSupported === true;
+
+  const claims = useMemo(
+    () =>
+      buildClaims(sessions, runs, cases, {
+        now: chainNow,
+        network: filters.network,
+        buildRef: filters.buildRef,
+        runsLoaded: (session) => runsLoaded(coverage, session),
+      }),
+    [sessions, runs, cases, chainNow, filters.network, filters.buildRef, coverage],
+  );
+
+  const activeRuns = useMemo<ActiveRun[]>(
+    () =>
+      orderSessions(sessions, chainNow).map((session) => ({
+        session,
+        state: sessionState(session, chainNow),
+        progress: runsLoaded(coverage, session)
+          ? sessionProgress(session, runs, scopeTestIds(session, cases))
+          : null,
+        identity: identityOf(session.ownerId),
+      })),
+    [sessions, chainNow, coverage, runs, cases, identityOf],
+  );
+
+  const sessionsById = useMemo(
+    () => new Map(sessions.map((s) => [s.documentId, s])),
+    [sessions],
+  );
+
+  const chainStale =
+    chainNow !== undefined &&
+    sessionsFetchedAt !== undefined &&
+    sessionsFetchedAt - chainNow > STALE_CHAIN_MS;
 
   const onSelectCell = useCallback((tier: Filters['tier'], category: Filters['category']) => {
     setFilters((f) =>
@@ -152,11 +261,7 @@ export default function App() {
               <span>App</span>
               <select
                 value={filters.app ?? ''}
-                onChange={(e) => {
-                  const app = e.target.value || null;
-                  setFilters((f) => ({ ...f, app }));
-                  try { if (app) localStorage.setItem(APP_LS_KEY, app); } catch { /* */ }
-                }}
+                onChange={(e) => onSelectApp(e.target.value)}
                 aria-label="Application"
               >
                 {options.apps.map((a) => (
@@ -167,8 +272,13 @@ export default function App() {
               </select>
             </label>
           )}
-          {configured && status === 'ready' && (
-            <button type="button" className="link-button" onClick={reload}>
+          {configured && ready && (
+            <button
+              type="button"
+              className="link-button"
+              onClick={onRefreshRuns}
+              disabled={refreshing}
+            >
               ↻ Refresh
             </button>
           )}
@@ -204,8 +314,35 @@ export default function App() {
             </div>
           )}
 
-          {status === 'ready' && data && options && (
+          {ready && options && (
             <>
+              <div className="sync-bar">
+                <span role="status">
+                  {updatedAt === undefined
+                    ? 'Not fully updated yet'
+                    : `Last updated ${new Date(updatedAt).toLocaleTimeString()}`}
+                  {refreshFailed && <strong className="sync-failed"> · refresh failed</strong>}
+                </span>
+                <label className="switch">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={autoRefresh}
+                    onChange={(e) => setAutoRefresh(e.target.checked)}
+                  />
+                  Auto-refresh
+                </label>
+              </div>
+
+              {liveSessions && (
+                <ActiveRuns
+                  runs={activeRuns}
+                  now={chainNow}
+                  chainStale={chainStale}
+                  onSelectApp={onSelectApp}
+                />
+              )}
+
               <SummaryCounts summary={summary} />
 
               <h2 className="section-title">Status matrix — tier × category</h2>
@@ -235,16 +372,24 @@ export default function App() {
               <div className="list-wrap">
                 <TestList
                   views={filtered}
-                  selectedTestId={selectedTestId}
-                  onSelect={(id) => setSelectedTestId((cur) => (cur === id ? null : id))}
+                  selectedTestId={selectedView?.testCase.testId ?? null}
+                  onSelect={(testId) =>
+                    setSelected((cur) =>
+                      cur && isSelected(testId, filters.app ?? undefined)
+                        ? null
+                        : { testId, app: filters.app },
+                    )
+                  }
                   onRefreshTest={onRefreshTest}
                   refreshingTestId={refreshingTestId}
+                  claims={liveSessions ? claims : NO_CLAIMS}
+                  identityOf={identityOf}
                 />
               </div>
 
               <p className="data-footnote muted">
-                Loaded {data.cases.length} test cases and {data.runs.length} runs ·{' '}
-                {new Date(data.loadedAt).toLocaleTimeString()}
+                Loaded {cases.length} test cases and {runs.length} runs
+                {!historyComplete && <strong className="sync-failed"> · history incomplete</strong>}
               </p>
             </>
           )}
@@ -253,11 +398,17 @@ export default function App() {
 
       {selectedView && (
         <>
-          <div className="drawer-scrim" onClick={() => setSelectedTestId(null)} />
+          <div className="drawer-scrim" onClick={() => setSelected(null)} />
           <RunHistory
             view={selectedView}
-            ownerNames={ownerNames}
-            onClose={() => setSelectedTestId(null)}
+            identityOf={identityOf}
+            claims={
+              (liveSessions &&
+                claims.get(testKey(selectedView.testCase.app, selectedView.testCase.testId))) ||
+              []
+            }
+            sessions={sessionsById}
+            onClose={() => setSelected(null)}
           />
         </>
       )}

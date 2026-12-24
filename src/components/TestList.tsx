@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import type { TestCaseView } from '../data/compute';
 import { ImplBadge, ResultBadge, TagChips } from './badges';
+import { ClaimBadge } from './claims';
+import { testKey, type Claim } from '../data/sessions';
 import { formatRelative } from '../format';
 import type { ImplStatus, RunResult } from '../sdk/types';
 import { CATEGORY_ORDER, LAYER_ORDER, TIER_ORDER } from '../sdk/types';
@@ -67,9 +69,20 @@ interface Props {
   onSelect: (testId: string) => void;
   onRefreshTest: (testId: string) => void;
   refreshingTestId: string | null;
+  /** Live claims by (app, testId). */
+  claims: Map<string, Claim[]>;
+  identityOf: (ownerId: string) => string;
 }
 
-export function TestList({ views, selectedTestId, onSelect, onRefreshTest, refreshingTestId }: Props) {
+export function TestList({
+  views,
+  selectedTestId,
+  onSelect,
+  onRefreshTest,
+  refreshingTestId,
+  claims,
+  identityOf,
+}: Props) {
   const [sortKey, setSortKey] = useState<SortKey>('testId');
   const [sortDir, setSortDir] = useState<SortDir>('asc');
 
@@ -127,6 +140,7 @@ export function TestList({ views, selectedTestId, onSelect, onRefreshTest, refre
         {sorted.map((v) => {
           const tc = v.testCase;
           const isSelected = tc.testId === selectedTestId;
+          const claimed = claims.get(testKey(tc.app, tc.testId));
           return (
             <tr
               key={tc.documentId}
@@ -145,6 +159,7 @@ export function TestList({ views, selectedTestId, onSelect, onRefreshTest, refre
               <td>
                 <span className="test-id">{tc.testId}</span>
                 <span className="test-title">{tc.title}</span>
+                {claimed && <ClaimBadge claims={claimed} identityOf={identityOf} />}
               </td>
               <td>{tc.tier ?? '—'}</td>
               <td>{tc.layer ?? '—'}</td>

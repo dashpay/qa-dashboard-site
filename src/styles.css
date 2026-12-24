@@ -818,3 +818,225 @@ button {
   font-size: 12px;
   text-align: center;
 }
+
+/* Refresh status */
+.sync-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.sync-failed {
+  color: var(--fail);
+}
+
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+/* Active runs */
+.active-runs {
+  margin-bottom: 24px;
+}
+
+.active-runs .section-title {
+  margin: 12px 0 8px;
+}
+
+.stale-note {
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--blocked);
+  border-radius: var(--radius);
+  background: var(--blocked-bg);
+  font-size: 13px;
+}
+
+.active-empty {
+  margin: 0;
+  padding: 16px;
+  background: var(--surface);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+}
+
+.active-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
+  gap: 10px;
+}
+
+.active-run {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+  text-align: left;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+}
+
+.active-run:hover {
+  border-color: var(--accent);
+}
+
+.active-run.expired {
+  background: var(--surface-2);
+  box-shadow: none;
+}
+
+/* Dim the content, keeping the "Stale" badge at full strength. */
+.active-run.expired > :not(.active-head),
+.active-run.expired .active-who,
+.active-run.expired .elapsed {
+  opacity: 0.6;
+}
+
+.active-head,
+.active-who,
+.active-time,
+.active-meta,
+.active-counts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.active-head {
+  justify-content: space-between;
+}
+
+.elapsed {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.badge.lease {
+  border: 1px solid var(--border-strong);
+  color: var(--text-muted);
+}
+
+.badge.lease.stale {
+  border-color: var(--blocked);
+  background: var(--blocked-bg);
+  color: var(--text);
+}
+
+.active-current,
+.active-counts {
+  font-size: 12px;
+}
+
+.progress {
+  display: block;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--unknown-bg);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.progress-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.count-pass { color: var(--pass); }
+.count-fail { color: var(--fail); }
+.count-blocked { color: var(--blocked); }
+.count-skipped { color: var(--skipped); }
+
+/* Claims on a test */
+.claim {
+  display: inline-block;
+  max-width: 100%;
+  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.claim.claim-progress {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--text);
+}
+
+.claim-line {
+  display: flex;
+  flex-direction: column;
+  margin: 0 0 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.claim-line.claim-progress {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+/* Narrow screens */
+@media (max-width: 600px) {
+  .app {
+    padding: 12px 12px 48px;
+  }
+
+  .app-header {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .header-actions {
+    flex-wrap: wrap;
+  }
+
+  .filter-search {
+    flex-basis: 100%;
+    min-width: 0;
+  }
+
+  .filter-select {
+    max-width: 100%;
+  }
+
+  .filter-select select {
+    max-width: 220px;
+  }
+
+  .test-table td:first-child {
+    max-width: 220px;
+  }
+
+  .test-title,
+  .claim {
+    max-width: 196px;
+  }
+}

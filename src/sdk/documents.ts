@@ -1,13 +1,31 @@
 // Fetch + normalise dash-qa documents from Dash Platform.
 
 import type { AppConfig } from '../config';
-import { DEMO_CASES, DEMO_RUNS, isDemoContract } from '../data/demo';
+import {
+  DEMO_ADMINS,
+  DEMO_CASES,
+  demoRuns,
+  demoSessions,
+  isDemoContract,
+} from '../data/demo';
 import { getConnectedSdk } from './client';
-import { normalizeTestCase, normalizeTestRun, type RawDocument } from './normalize';
-import { emptyLookups, type Lookups, type TestCase, type TestRun } from './types';
+import { withDeadline } from './deadline';
+import {
+  normalizeTestCase,
+  normalizeTestRun,
+  normalizeTestSession,
+  type RawDocument,
+} from './normalize';
+import { PAGE_LIMIT, scanAll, scanAtOneHeight, scanPages, type PageFetcher } from './scan';
+import { emptyLookups, type Lookups, type TestCase, type TestRun, type TestSession } from './types';
 
-const PAGE_LIMIT = 100; // Platform caps document queries at 100 per request.
-const DEFAULT_MAX_DOCS = 5_000;
+// Demo sessions and their runs are placed relative to the first demo read, so
+// elapsed times keep counting across refreshes.
+let demoStart: number | undefined;
+const demoTime = () => (demoStart ??= Date.now());
+
+/** Sessions last renewed longer ago than this are not read. */
+const SESSION_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 type WhereClause = [string, string, unknown];
 type OrderClause = [string, 'asc' | 'desc'];
@@ -21,40 +39,36 @@ interface DocumentsQuery {
   startAfter?: string;
 }
 
-/**
- * Walk every page of a document query (primary-key order, or `orderBy` when
- * given) until exhausted or `maxDocs` reached. Returns `[id, rawDoc]` pairs.
- */
+/** Page fetcher for a document query, with each page's proof metadata. */
+async function pagesOf(
+  config: AppConfig,
+  base: Omit<DocumentsQuery, 'limit' | 'startAfter'>,
+): Promise<PageFetcher> {
+  const sdk = await getConnectedSdk(config);
+  return async (startAfter) => {
+    const query: DocumentsQuery = { ...base, limit: PAGE_LIMIT };
+    if (startAfter) query.startAfter = startAfter;
+    // The facade types the query loosely; cast at this single boundary.
+    const result = (await withDeadline(() =>
+      sdk.documents.queryWithProof(query as never),
+    )) as unknown as {
+      data: Map<string, RawDocument | undefined>;
+      metadata: { height: bigint; timeMs: bigint };
+    };
+    return {
+      entries: [...result.data.entries()].map(([id, doc]) => [String(id), doc]),
+      height: result.metadata.height,
+      timeMs: Number(result.metadata.timeMs),
+    };
+  };
+}
+
+/** Every document a query matches. Fails rather than return part of them. */
 async function queryAll(
   config: AppConfig,
   base: Omit<DocumentsQuery, 'limit' | 'startAfter'>,
-  maxDocs: number,
 ): Promise<Array<[string, RawDocument]>> {
-  const sdk = await getConnectedSdk(config);
-  const out: Array<[string, RawDocument]> = [];
-  let startAfter: string | undefined;
-
-  while (out.length < maxDocs) {
-    const query: DocumentsQuery = { ...base, limit: PAGE_LIMIT };
-    if (startAfter) query.startAfter = startAfter;
-
-    // The facade types the query loosely; cast at this single boundary.
-    const result = (await sdk.documents.query(query as never)) as Map<
-      string,
-      RawDocument | undefined
-    >;
-
-    const entries = [...result.entries()].filter(
-      (e): e is [string, RawDocument] => e[1] != null,
-    );
-    if (entries.length === 0) break;
-
-    out.push(...entries);
-    if (entries.length < PAGE_LIMIT) break; // last page
-    startAfter = entries[entries.length - 1][0];
-  }
-
-  return out.slice(0, maxDocs);
+  return (await scanAll(await pagesOf(config, base))).documents;
 }
 
 /**
@@ -65,7 +79,7 @@ async function queryAll(
  */
 async function fetchLookupMap(config: AppConfig, documentTypeName: string): Promise<Map<string, string>> {
   try {
-    const raw = await queryAll(config, { dataContractId: config.contractId, documentTypeName }, 1_000);
+    const raw = await queryAll(config, { dataContractId: config.contractId, documentTypeName });
     const map = new Map<string, string>();
     for (const [, doc] of raw) {
       const props = doc.properties ?? {};
@@ -117,46 +131,148 @@ export async function fetchLookups(config: AppConfig): Promise<Lookups> {
 /** Fetch all `testCase` documents (resolving lookup FKs when provided). */
 export async function fetchTestCases(config: AppConfig, lookups?: Lookups): Promise<TestCase[]> {
   if (isDemoContract(config.contractId)) return DEMO_CASES;
-  const raw = await queryAll(
-    config,
-    { dataContractId: config.contractId, documentTypeName: config.testCaseDocumentType },
-    DEFAULT_MAX_DOCS,
-  );
+  const raw = await queryAll(config, {
+    dataContractId: config.contractId,
+    documentTypeName: config.testCaseDocumentType,
+  });
   return raw
     .map(([id, doc]) => normalizeTestCase(id, doc, lookups))
     .filter((c): c is TestCase => c !== null);
 }
 
-/**
- * Fetch `testRun` documents, newest first, whoever recorded them.
- *
- * The dash-qa contract indexes `$createdAt` only as the last property of
- * composite indices (`[app,testId,$createdAt]`, `[buildRef,$createdAt]`, …),
- * so Platform can't order *all* runs by time in one query. Instead we page
- * through every run (primary-key order) up to `maxDocs` and sort by
- * `$createdAt` client-side — which is both index-safe and complete for an
- * append-only audit log of this size. If the run volume ever exceeds
- * `maxDocs`, the oldest runs beyond the cap are dropped (the newest are always
- * retained after the sort).
- */
-export async function fetchTestRuns(
-  config: AppConfig,
-  lookups?: Lookups,
-  maxDocs = DEFAULT_MAX_DOCS,
-): Promise<TestRun[]> {
-  if (isDemoContract(config.contractId)) {
-    return [...DEMO_RUNS].sort((a, b) => b.executedAt - a.executedAt);
-  }
-  const raw = await queryAll(
-    config,
-    { dataContractId: config.contractId, documentTypeName: config.testRunDocumentType },
-    maxDocs,
-  );
-  const runs = raw
+export interface RunScan {
+  runs: TestRun[];
+  /** Earliest block time among the pages read; undefined when none was. */
+  provenAt: number | undefined;
+  /** True only when every page succeeded. */
+  complete: boolean;
+  error?: Error;
+}
+
+export interface OwnerRuns {
+  runs: TestRun[];
+  provenAt: number;
+}
+
+export interface SessionRead {
+  sessions: TestSession[];
+  /** Block time of the read: the "now" leases are judged by. */
+  chainNow: number;
+}
+
+function toRuns(raw: Array<[string, RawDocument]>, lookups?: Lookups): TestRun[] {
+  return raw
     .map(([id, doc]) => normalizeTestRun(id, doc, lookups))
     .filter((r): r is TestRun => r !== null);
-  runs.sort((a, b) => b.executedAt - a.executedAt);
-  return runs;
+}
+
+/**
+ * Read every `testRun`, newest first, whoever recorded them.
+ *
+ * The dash-qa contract indexes `$createdAt` only as the last property of
+ * composite indices, so Platform can't order *all* runs by time in one query.
+ * We page through every run (primary-key order) and sort client-side. The scan
+ * has no cap: any limit would drop arbitrary runs, not the oldest ones.
+ */
+export async function scanTestRuns(config: AppConfig, lookups?: Lookups): Promise<RunScan> {
+  if (isDemoContract(config.contractId)) {
+    return { runs: newestFirst(demoRuns(demoTime())), provenAt: Date.now(), complete: true };
+  }
+  const scan = await scanPages(
+    await pagesOf(config, {
+      dataContractId: config.contractId,
+      documentTypeName: config.testRunDocumentType,
+    }),
+  );
+  return {
+    runs: newestFirst(toRuns(scan.documents, lookups)),
+    provenAt: scan.provenAt,
+    complete: scan.complete,
+    error: scan.error,
+  };
+}
+
+/** Everything one identity recorded from `from` on (inclusive). */
+export async function fetchRunsByOwner(
+  config: AppConfig,
+  owner: string,
+  from: number,
+  lookups?: Lookups,
+): Promise<OwnerRuns> {
+  if (isDemoContract(config.contractId)) {
+    return {
+      runs: demoRuns(demoTime()).filter((r) => r.ownerId === owner && r.executedAt >= from),
+      provenAt: Date.now(),
+    };
+  }
+  const scan = await scanAll(
+    await pagesOf(config, {
+      dataContractId: config.contractId,
+      documentTypeName: config.testRunDocumentType,
+      where: [
+        ['$ownerId', '==', owner],
+        ['$createdAt', '>=', from],
+      ],
+      orderBy: [['$createdAt', 'asc']],
+    }),
+  );
+  // A successful scan has read at least one page, so it has a block time.
+  return { runs: toRuns(scan.documents, lookups), provenAt: scan.provenAt! };
+}
+
+/** Whether the contract has the `testSession` type, from a fresh fetch. */
+export async function supportsSessions(config: AppConfig): Promise<boolean> {
+  if (isDemoContract(config.contractId)) return true;
+  const sdk = await getConnectedSdk(config);
+  const contract = await withDeadline(() => sdk.contracts.fetch(config.contractId));
+  if (!contract) throw new Error('Contract not found');
+  return 'testSession' in contract.schemas;
+}
+
+/**
+ * Sessions still marked active and renewed within the last day, live or
+ * expired, read at one block height.
+ */
+export async function fetchSessions(config: AppConfig, lookups?: Lookups): Promise<SessionRead> {
+  if (isDemoContract(config.contractId)) {
+    return { sessions: demoSessions(demoTime()), chainNow: Date.now() };
+  }
+  const scan = await scanAtOneHeight(
+    await pagesOf(config, {
+      dataContractId: config.contractId,
+      documentTypeName: 'testSession',
+      where: [
+        ['status', '==', 'active'],
+        ['$updatedAt', '>', Date.now() - SESSION_WINDOW_MS],
+      ],
+      orderBy: [['$updatedAt', 'asc']],
+    }),
+  );
+  return {
+    sessions: scan.documents
+      .map(([id, doc]) => normalizeTestSession(id, doc, lookups))
+      .filter((s): s is TestSession => s !== null),
+    chainNow: scan.provenAt!,
+  };
+}
+
+/** Labels of the identities allowed to record runs, keyed by identity id. */
+export async function fetchAdmins(config: AppConfig): Promise<Map<string, string>> {
+  if (isDemoContract(config.contractId)) return DEMO_ADMINS;
+  const raw = await queryAll(config, {
+    dataContractId: config.contractId,
+    documentTypeName: 'admin',
+  });
+  const admins = new Map<string, string>();
+  for (const [, doc] of raw) {
+    const { identity, label } = doc.properties ?? {};
+    if (identity != null) admins.set(String(identity), label != null ? String(label) : '');
+  }
+  return admins;
+}
+
+function newestFirst(runs: TestRun[]): TestRun[] {
+  return [...runs].sort((a, b) => b.executedAt - a.executedAt);
 }
 
 /** The integer code of an app name, from the `app` lookup (code → name). */
@@ -187,34 +303,27 @@ export async function fetchRunsForTest(
   const matches = (r: TestRun) => r.testId === testId && (!app || r.app === app);
 
   if (isDemoContract(config.contractId)) {
-    return [...DEMO_RUNS].filter(matches).sort((a, b) => b.executedAt - a.executedAt);
+    return newestFirst(demoRuns(demoTime()).filter(matches));
   }
 
   const appCode = appCodeOf(app, lookups);
   if (appCode !== undefined) {
     try {
-      const raw = await queryAll(
-        config,
-        {
-          dataContractId: config.contractId,
-          documentTypeName: config.testRunDocumentType,
-          where: [
-            ['app', '==', appCode],
-            ['testId', '==', testId],
-          ],
-        },
-        DEFAULT_MAX_DOCS,
-      );
-      const runs = raw
-        .map(([id, doc]) => normalizeTestRun(id, doc, lookups))
-        .filter((r): r is TestRun => r !== null);
-      runs.sort((a, b) => b.executedAt - a.executedAt);
-      return runs;
+      const raw = await queryAll(config, {
+        dataContractId: config.contractId,
+        documentTypeName: config.testRunDocumentType,
+        where: [
+          ['app', '==', appCode],
+          ['testId', '==', testId],
+        ],
+      });
+      return newestFirst(toRuns(raw, lookups));
     } catch {
-      // index/where unsupported — fall back to the full fetch below
+      // index/where unsupported — fall back to the full scan below
     }
   }
 
-  const all = await fetchTestRuns(config, lookups);
-  return all.filter(matches);
+  const scan = await scanTestRuns(config, lookups);
+  if (scan.error) throw scan.error;
+  return scan.runs.filter(matches);
 }

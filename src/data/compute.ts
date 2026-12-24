@@ -11,6 +11,7 @@ import type {
   Tier,
 } from '../sdk/types';
 import { byKnownOrder, CATEGORY_ORDER, RUN_RESULTS, TIER_ORDER } from '../sdk/types';
+import { compareLatest } from './sessions';
 
 export interface TestCaseView {
   testCase: TestCase;
@@ -82,7 +83,7 @@ export function groupRunsByTest(runs: TestRun[]): Map<string, TestRun[]> {
     if (list) list.push(run);
     else byTest.set(run.testId, [run]);
   }
-  for (const list of byTest.values()) list.sort((a, b) => b.executedAt - a.executedAt);
+  for (const list of byTest.values()) list.sort((a, b) => compareLatest(b, a));
   return byTest;
 }
 
@@ -252,18 +253,10 @@ export function buildSummary(views: TestCaseView[]): Summary {
 
 export { RUN_RESULTS };
 
-/** Union runs by document id (append-only log → new docs are new runs).
- *  When `replace` is set, that test's existing runs are dropped first; with an
- *  app, only that app's, since test ids repeat across apps. */
-export function mergeRuns(
-  prev: TestRun[],
-  incoming: TestRun[],
-  replace?: { testId: string; app?: string },
-): TestRun[] {
-  const base = replace
-    ? prev.filter((r) => !(r.testId === replace.testId && (!replace.app || r.app === replace.app)))
-    : prev;
-  const byId = new Map(base.map((r) => [r.documentId, r]));
+/** Union runs by document id, newest first. Runs cannot change or be deleted,
+ *  so no response ever removes one. */
+export function mergeRuns(prev: TestRun[], incoming: TestRun[]): TestRun[] {
+  const byId = new Map(prev.map((r) => [r.documentId, r]));
   for (const r of incoming) byId.set(r.documentId, r);
-  return [...byId.values()].sort((a, b) => b.executedAt - a.executedAt);
+  return [...byId.values()].sort((a, b) => compareLatest(b, a));
 }

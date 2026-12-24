@@ -4,6 +4,7 @@ import {
   normalizeResult,
   normalizeTestCase,
   normalizeTestRun,
+  normalizeTestSession,
   parseTags,
   type RawDocument,
 } from './normalize';
@@ -175,5 +176,80 @@ describe('normalizeTestRun', () => {
     expect(run.result).toBe('blocked');
     expect(run.blockerReason).toBe('missing key');
     expect(run.device).toBe('iPhone 16');
+  });
+});
+
+describe('normalizeTestSession', () => {
+  const lookups = {
+    tier: new Map([['0', 'Essential']]),
+    category: new Map([['0', 'Core']]),
+    app: new Map([['0', 'SwiftExampleApp']]),
+  };
+  const doc = (properties: Record<string, unknown>): RawDocument => ({
+    properties,
+    ownerId: { toString: () => 'owner-1' },
+    createdAt: 1_000n,
+    updatedAt: 2_000n,
+  });
+  const full = {
+    agent: 'opus/ios-a',
+    app: 0n,
+    network: 1,
+    buildRef: '94b3414741',
+    status: 'active',
+    ttlMinutes: 30n,
+    plannedCount: 3,
+  };
+
+  it('converts bigint and number integers, keeping code 0', () => {
+    const session = normalizeTestSession('s1', doc({ ...full, network: 0n, tier: 0, category: 0n }), lookups);
+    expect(session).toEqual({
+      documentId: 's1',
+      ownerId: 'owner-1',
+      agent: 'opus/ios-a',
+      app: 'SwiftExampleApp',
+      network: 'mainnet',
+      buildRef: '94b3414741',
+      status: 'active',
+      ttlMinutes: 30,
+      plannedCount: 3,
+      tier: 'Essential',
+      category: 'Core',
+      startedAt: 1_000,
+      heartbeatAt: 2_000,
+    });
+  });
+
+  it('splits an explicit test list, keeping the catalog spelling', () => {
+    const session = normalizeTestSession(
+      's1',
+      doc({ ...full, testIds: 'DC-11d,ID-04', currentTestId: 'DC-11d', device: 'sim', note: 'n' }),
+      lookups,
+    )!;
+    expect(session.testIds).toEqual(['DC-11d', 'ID-04']);
+    expect(session.currentTestId).toBe('DC-11d');
+    expect(session.device).toBe('sim');
+    expect(session.note).toBe('n');
+    expect(session.tier).toBeUndefined();
+  });
+
+  it.each(['agent', 'app', 'status'])('drops a document with no %s', (field) => {
+    const properties: Record<string, unknown> = { ...full };
+    delete properties[field];
+    expect(normalizeTestSession('s1', doc(properties), lookups)).toBeNull();
+  });
+
+  it('leaves unknown lease times absent', () => {
+    const session = normalizeTestSession('s1', { properties: full }, lookups)!;
+    expect(session.startedAt).toBeUndefined();
+    expect(session.heartbeatAt).toBeUndefined();
+  });
+});
+
+describe('normalizeTestRun session id', () => {
+  it('reads sessionId when the run was recorded under a session', () => {
+    const run = normalizeTestRun('r', { properties: { testId: 'A', sessionId: '4AbcSession' } })!;
+    expect(run.sessionId).toBe('4AbcSession');
+    expect(normalizeTestRun('r', { properties: { testId: 'A' } })!.sessionId).toBeUndefined();
   });
 });

@@ -1,9 +1,10 @@
 # Dash Platform QA Dashboard
 
 A **read-only** status dashboard for the on-chain QA framework on Dash Platform.
-It reads the `dash-qa` data contract (document types `testCase` and `testRun`),
-computes the latest result per test client-side, and renders a tier × category
-status matrix, per-test run history, summary counts, and filters.
+It reads the `dash-qa` data contract (document types `testCase`, `testRun` and,
+when the contract has it, `testSession`), computes the latest result per test
+client-side, and renders who is testing right now, a tier × category status
+matrix, per-test run history, summary counts, and filters.
 
 - **Read-only (v1):** no wallet, no signing, no writes. Queries are
   proof-verified via the [Evo SDK](https://www.npmjs.com/package/@dashevo/evo-sdk)
@@ -73,7 +74,8 @@ Copy that `contractId` into whichever layer fits:
 
 - `?demo=1` — load the bundled demo dataset.
 - `?contract=<base58>&network=testnet` — point at a specific contract.
-- `?test=CORE-05` — open that test's run-history drawer on load.
+- `?test=CORE-05&app=SwiftExampleApp` — open that test's run-history drawer on
+  load. Test ids repeat across apps; without `&app=` the app last viewed is used.
 
 ## Expected contract schema
 
@@ -112,13 +114,38 @@ recorded them and shows the recorder on each run.
 ### How "latest result" is computed
 
 Platform has no `GROUP BY`, so the reduction is client-side: fetch all
-`testRun` docs (paginated), sort by `$createdAt` desc, then take the first run
-per `testId` within the selected app. The contract indexes `$createdAt` only as
-the last property of composite indices (e.g. `[app,testId,$createdAt]`), so a
-global "order all runs by time" query isn't possible — paging through every run and sorting in the
-client is both index-safe and complete for an append-only audit log of this size.
-Runs are loaded up to a cap (`DEFAULT_MAX_DOCS`, 5000); if exceeded, only the
-oldest beyond the cap are dropped.
+`testRun` docs (paginated), sort by `$createdAt` desc (ties by larger `$id`),
+then take the first run per `testId` within the selected app. The contract
+indexes `$createdAt` only as the last property of composite indices (e.g.
+`[app,testId,$createdAt]`), so a global "order all runs by time" query isn't
+possible — paging through every run and sorting in the client is both index-safe
+and complete for an append-only audit log of this size. No scan has a cap: a
+limit in primary-key order would drop arbitrary runs, not the oldest ones.
+
+### Active runs
+
+A `testSession` document is a short-lived claim: "this agent is testing these
+tests of this app on this build". The dashboard shows:
+
+- an **Active runs** panel across all apps, with each session's scope, progress
+  and lease (a lease that ran out without a renewal is marked **Stale**);
+- **In progress by X** on a session's current test and **Claimed by X** on the
+  rest of its scope that has no run in that session yet;
+- the live claim, and the agent behind each session run, in the run history.
+
+Leases are judged by block time, taken from the proof of the same read. A
+contract without the `testSession` type shows no session UI. The rules live in
+[`src/data/sessions.ts`](src/data/sessions.ts).
+
+### Staying current
+
+While the page is visible it polls every 30 s: sessions, then each known
+recorder's runs since that recorder's own watermark. Failures back off to 60, 120
+and 300 s and keep the data already shown. Once an hour, and on **Refresh**, it
+scans all runs and the test catalog again. Runs are only ever added, never
+removed. **Auto-refresh** can be switched off; the choice is remembered. A read
+that gets no answer within 10 s is asked again, up to three times, so one stuck
+request cannot stall a load or stop the polling.
 
 ## Scripts
 
@@ -126,7 +153,7 @@ oldest beyond the cap are dropped.
 npm run dev        # dev server (serves from / locally)
 npm run build      # typecheck + production build to dist/
 npm run preview    # serve the production build locally
-npm test           # unit tests (vitest) — normalise + aggregation logic
+npm test           # unit tests (vitest) — normalise, aggregation, sessions, refresh
 npm run typecheck  # tsc, no emit
 ```
 
@@ -150,12 +177,16 @@ src/
   config.ts              # contract id + network resolution (URL/LS/json/env)
   sdk/
     client.ts            # Evo SDK connection (trusted, memoised per network)
-    documents.ts         # fetch testCase / testRun (+ demo short-circuit)
+    documents.ts         # fetch cases / runs / sessions / admins (+ demo short-circuit)
+    scan.ts              # paging rules for complete reads
     normalize.ts         # raw Platform docs → typed model (tolerant)
     types.ts             # domain model + enums + ordering
   data/
     compute.ts           # latest-per-test, matrix, summary, filters (pure)
-    useQaData.ts         # React hook: load + reload
+    sessions.ts          # scope, lease, progress and claims (pure)
+    qaStore.ts           # loaded data and how it is kept current
+    poller.ts            # visibility-aware polling with backoff
+    useQaData.ts         # React hook over the store and poller
     demo.ts              # bundled demo dataset (?demo=1)
   components/            # SummaryCounts, StatusMatrix, Filters, TestList, RunHistory, …
   features/submit-run/   # future write feature — stub only, never imported by reads

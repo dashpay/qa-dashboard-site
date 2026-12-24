@@ -6,7 +6,7 @@
 // TEST_PLAN emoji vocabulary are all accepted so a small mismatch with the
 // sibling task's schema degrades gracefully instead of throwing.
 
-import type { ImplStatus, Lookups, RunResult, TestCase, TestRun } from './types';
+import type { ImplStatus, Lookups, RunResult, TestCase, TestRun, TestSession } from './types';
 
 /** Minimal structural view of an Evo SDK Document (avoids importing wasm types). */
 export interface RawDocument {
@@ -192,6 +192,52 @@ export function normalizeTestRun(
     executedAt,
     createdAt,
     ownerId: doc.ownerId ? String(doc.ownerId) : undefined,
+    // Identifiers in properties arrive as base58 strings.
+    sessionId: pickString(props, ['sessionId']),
     raw: props,
   };
+}
+
+const SESSION_STATUSES: readonly string[] = ['active', 'completed', 'abandoned'];
+
+/** Code 0 is a real value, so only an absent property counts as missing. */
+function toInt(value: unknown): number | undefined {
+  return typeof value === 'number' || typeof value === 'bigint' ? Number(value) : undefined;
+}
+
+export function normalizeTestSession(
+  documentId: string,
+  doc: RawDocument,
+  lookups?: Lookups,
+): TestSession | null {
+  const props = doc.properties ?? {};
+  const agent = pickString(props, ['agent']);
+  const app = resolveCode(pickString(props, ['app']), lookups?.app);
+  const status = pickString(props, ['status']);
+  if (!agent || app === undefined || !status || !SESSION_STATUSES.includes(status)) return null;
+
+  const testIds = pickString(props, ['testIds']);
+  const session: TestSession = {
+    documentId,
+    ownerId: doc.ownerId ? String(doc.ownerId) : '',
+    agent,
+    app,
+    network: normalizeNetwork(pickString(props, ['network'])) ?? '',
+    buildRef: pickString(props, ['buildRef']) ?? '',
+    status: status as TestSession['status'],
+    ttlMinutes: toInt(props.ttlMinutes),
+    plannedCount: toInt(props.plannedCount) ?? 0,
+    tier: resolveCode(pickString(props, ['tier']), lookups?.tier),
+    category: resolveCode(pickString(props, ['category']), lookups?.category),
+    testIds: testIds ? parseTags(testIds) : undefined,
+    currentTestId: pickString(props, ['currentTestId']),
+    device: pickString(props, ['device']),
+    note: pickString(props, ['note']),
+    startedAt: toMs(doc.createdAt),
+    heartbeatAt: toMs(doc.updatedAt),
+  };
+  // Leave absent fields out rather than carrying them as `undefined`.
+  return Object.fromEntries(
+    Object.entries(session).filter(([, value]) => value !== undefined),
+  ) as unknown as TestSession;
 }

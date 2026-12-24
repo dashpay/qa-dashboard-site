@@ -8,7 +8,7 @@ export function SummaryCounts({ summary }: { summary: Summary }) {
     <section className="summary" aria-label="Summary">
       <div className="summary-grid">
         <Stat label="Test cases" value={summary.totalCases} />
-        <Stat label="Runs (window)" value={summary.totalRuns} />
+        <Stat label="Runs" value={summary.totalRuns} />
         <Stat label="Builds" value={summary.distinctBuilds} />
         <Stat label="Networks" value={summary.distinctNetworks} />
         <Stat label="Last run" value={formatRelative(summary.lastRunAt)} />

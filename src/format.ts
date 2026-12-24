@@ -35,9 +35,24 @@ export function truncateMiddle(value: string, head = 8, tail = 6): string {
   return `${value.slice(0, head)}…${value.slice(-tail)}`;
 }
 
-/** Display label for an identity: its DPNS name, else a 5-char id prefix. */
-export function ownerLabel(ownerId: string | undefined, names: Map<string, string>): string {
+/** Name shown for an identity: DPNS name, else admin label, else a short id. */
+export function identityName(
+  ownerId: string | undefined,
+  names: Map<string, string>,
+  adminLabels: Map<string, string>,
+): string {
   if (!ownerId) return '—';
-  const name = names.get(ownerId);
-  return name ? name : `${ownerId.slice(0, 5)}…`;
+  return names.get(ownerId) || adminLabels.get(ownerId) || `${ownerId.slice(0, 5)}…`;
+}
+
+/** A running duration to the second, never below zero. */
+export function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}h ${pad(m)}m ${pad(s)}s`;
+  if (m > 0) return `${m}m ${pad(s)}s`;
+  return `${s}s`;
 }

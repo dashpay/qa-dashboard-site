@@ -193,18 +193,13 @@ describe('mergeRuns', () => {
     expect(merged.map((r) => r.documentId)).toEqual(['new', 'other', 'kotlin-old', 'swift-old']);
   });
 
-  it("should replace only the refreshed app's runs of a test id both apps use", () => {
-    const merged = mergeRuns(prev, [run('swift-new', 'CORE-05', 'SwiftExampleApp', 9)], {
-      testId: 'CORE-05',
-      app: 'SwiftExampleApp',
-    });
-    expect(merged.map((r) => r.documentId)).toEqual(['swift-new', 'other', 'kotlin-old']);
+  it('should keep every known run of a refreshed test', () => {
+    const merged = mergeRuns(prev, [run('swift-new', 'CORE-05', 'SwiftExampleApp', 9)]);
+    expect(merged.map((r) => r.documentId)).toEqual(['swift-new', 'other', 'kotlin-old', 'swift-old']);
   });
 
-  it('should replace every run of the test when no app is given', () => {
-    const merged = mergeRuns(prev, [run('swift-new', 'CORE-05', 'SwiftExampleApp', 9)], {
-      testId: 'CORE-05',
-    });
-    expect(merged.map((r) => r.documentId)).toEqual(['swift-new', 'other']);
+  it('should order equal times by the larger id', () => {
+    const tied = mergeRuns([run('a', 'T', 'A', 1)], [run('b', 'T', 'A', 1)]);
+    expect(tied.map((r) => r.documentId)).toEqual(['b', 'a']);
   });
 });
