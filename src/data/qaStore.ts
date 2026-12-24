@@ -4,6 +4,7 @@
 import type { RunScan, SessionRead, OwnerRuns } from '../sdk/documents';
 import type { Lookups, TestCase, TestRun, TestSession } from '../sdk/types';
 import { emptyLookups } from '../sdk/types';
+import { runApp } from '../sdk/normalize';
 import { mergeRuns } from './compute';
 
 export const RECONCILE_INTERVAL_MS = 60 * 60_000;
@@ -104,13 +105,8 @@ const INITIAL: QaState = {
   refreshFailed: false,
 };
 
-/** Keep every code already known, so a failed lookup read cannot lose names.
- *  The same object comes back when nothing changed. */
+/** Keep every code already known, so a failed lookup read cannot lose names. */
 function mergeLookups(prev: Lookups, next: Lookups): Lookups {
-  const changed = (['tier', 'category', 'app'] as const).some((kind) =>
-    [...next[kind]].some(([code, name]) => prev[kind].get(code) !== name),
-  );
-  if (!changed) return prev;
   const merge = (a: Map<string, string>, b: Map<string, string>) => new Map([...a, ...b]);
   return {
     tier: merge(prev.tier, next.tier),
@@ -145,6 +141,10 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
 
   const addRuns = (incoming: TestRun[]) => update({ runs: mergeRuns(state.runs, incoming) });
 
+  /** A run with its app named by the published lookups, the ones the shown
+   *  catalog was named with, whatever it was named with when it was read. */
+  const named = (run: TestRun): TestRun => ({ ...run, app: runApp(run.raw, lookups) ?? run.app });
+
   /** Run one refresh at a time. */
   function exclusive<T>(task: () => Promise<T>): Promise<T> {
     const result = queue.then(task);
@@ -157,20 +157,25 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
     const startedAt = now();
     const fresh = await source.fetchLookups(signal);
     if (signal.aborted) return true;
-    lookups = mergeLookups(lookups, fresh);
+    const candidate = mergeLookups(lookups, fresh);
 
     const [scan, cases, supported] = await Promise.allSettled([
-      source.fetchAllRuns(lookups, signal),
-      source.fetchCases(lookups, signal),
+      source.fetchAllRuns(candidate, signal),
+      source.fetchCases(candidate, signal),
       source.supportsSessions(signal),
     ]);
     // A cancelled scan does not count: it stays due.
     if (signal.aborted) return true;
     lastScanAt = startedAt;
 
+    // New names are published only together with a catalog that uses them.
+    if (cases.status === 'fulfilled') lookups = candidate;
     const complete = scan.status === 'fulfilled' && scan.value.complete;
     update({
-      runs: scan.status === 'fulfilled' ? mergeRuns(state.runs, scan.value.runs) : state.runs,
+      runs:
+        scan.status === 'fulfilled'
+          ? mergeRuns(state.runs, scan.value.runs.map(named))
+          : state.runs,
       historyComplete: complete,
       cases: cases.status === 'fulfilled' ? cases.value : state.cases,
       sessionsSupported:
@@ -399,12 +404,11 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
     async refreshTest(testId, app) {
       const { signal } = lifetime;
       if (signal.aborted || state.status !== 'ready') return;
-      const used = lookups;
       try {
-        const incoming = await source.fetchRunsForTest(testId, used, app, signal);
-        // Runs named with lookups since replaced would overwrite the newer
-        // names; the scan that replaced them has read the runs itself.
-        if (!signal.aborted && used === lookups) addRuns(incoming);
+        const incoming = await source.fetchRunsForTest(testId, lookups, app, signal);
+        // A full scan may have published newer names while this was in flight.
+        // The rows still count: it need not have read the same runs.
+        if (!signal.aborted) addRuns(incoming.map(named));
       } catch (err) {
         if (!signal.aborted) throw err;
       }

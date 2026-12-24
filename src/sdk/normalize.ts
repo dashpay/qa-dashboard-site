@@ -154,6 +154,11 @@ function normalizeNetwork(value: string | undefined): string | undefined {
   return /^\d+$/.test(value) ? (NETWORK_NAMES[value] ?? value) : value;
 }
 
+/** The app of a run's stored properties, named by the given lookups. */
+export function runApp(props: Record<string, unknown>, lookups?: Lookups): string | undefined {
+  return resolveCode(pickString(props, ['app']), lookups?.app);
+}
+
 export function normalizeTestRun(
   documentId: string,
   doc: RawDocument,
@@ -187,7 +192,7 @@ export function normalizeTestRun(
     testId,
     result: normalizeResult(pickString(props, ['result', 'outcome', 'status', 'verdict'])),
     network: normalizeNetwork(pickString(props, ['network', 'net'])) ?? null,
-    app: resolveCode(pickString(props, ['app']), lookups?.app),
+    app: runApp(props, lookups),
     buildRef: pickVerbatim(props, ['buildRef', 'build', 'commit', 'sha', 'version']) ?? null,
     device: pickString(props, ['device', 'simulator']),
     notes: pickString(props, ['notes', 'message', 'detail', 'details', 'summary']),

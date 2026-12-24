@@ -580,34 +580,126 @@ describe('cancelled automatic polls', () => {
   });
 });
 
-describe('a row refresh that outlives its lookups', () => {
-  const rowRead = (q: Query) => q.where?.[0][0] === 'app';
+describe('a row refresh that overlaps a full scan', () => {
+  const addTier = () =>
+    chain.docs.tier.push(fakeDoc('tier3', 'root', { code: 3, name: 'Uncommon' }, 1));
+  const appLookupFails = (q: Query) =>
+    q.documentTypeName === 'app' ? new Error('no lookup') : undefined;
+  const appsOf = (store: ReturnType<typeof newStore>) =>
+    Object.fromEntries(store.getState().runs.map((r) => [r.documentId, r.app]));
 
-  async function heldRowRefresh(change: () => void) {
-    const store = newStore();
-    await store.load();
-    chain.docs.testRun.push(runDoc('row-only', 'alice', 0));
+  /** Start a row refresh and hold its answer, computed now, until released. */
+  async function heldRow(store: ReturnType<typeof newStore>, app: string) {
     const gate = deferred();
-    chain.gate = (q) => (rowRead(q) ? gate.promise : undefined);
-    const row = store.refreshTest('A-1', 'AppX');
-    await vi.waitFor(() => expect(chain.queries.some(rowRead)).toBe(true));
-    // From here on only the held response still carries that run.
-    chain.docs.testRun.pop();
-    change();
-    await store.reconcile();
-    gate.release();
-    await row;
-    return ids(store);
+    let held = false;
+    // The row read is the next run query to leave, whichever form it takes.
+    chain.gate = (q) => {
+      if (held || q.documentTypeName !== 'testRun') return undefined;
+      held = true;
+      return gate.promise;
+    };
+    const done = store.refreshTest('A-1', app);
+    await vi.waitFor(() => expect(held).toBe(true));
+    return () => {
+      gate.release();
+      return done;
+    };
   }
 
-  it('is dropped when the lookups were replaced meanwhile', async () => {
-    const after = await heldRowRefresh(() => {
-      chain.docs.app.push(fakeDoc('app1', 'root', { code: 1, name: 'AppY' }, 1));
-    });
-    expect(after).toEqual(['r0']);
+  /** Run an automatic poll into its full scan, then cancel it there. */
+  async function cancelledScan(store: ReturnType<typeof newStore>) {
+    const gate = deferred();
+    const others = chain.gate;
+    chain.gate = (q) => (isFullScan(q) ? gate.promise : others?.(q));
+    const hidden = new AbortController();
+    chain.queries = [];
+    const poll = store.poll(hidden.signal);
+    await vi.waitFor(() => expect(chain.queries.some(isFullScan)).toBe(true));
+    hidden.abort();
+    await expect(poll).resolves.toBe('skipped');
+    chain.gate = others;
+    gate.release();
+  }
+
+  it('keeps the row result when the scan is cancelled', async () => {
+    const store = newStore();
+    await store.load();
+    chain.docs.testRun.push(runDoc('new', 'alice', 1));
+    at(61);
+    const release = await heldRow(store, 'AppX');
+    addTier();
+    await cancelledScan(store);
+    await release();
+    expect(appsOf(store)).toEqual({ r0: 'AppX', new: 'AppX' });
   });
 
-  it('is kept when a full scan found the same lookups', async () => {
-    expect(await heldRowRefresh(() => {})).toEqual(['r0', 'row-only']);
+  it('keeps the row result when the full scan read from an older block', async () => {
+    const store = newStore();
+    await store.load();
+    chain.docs.testRun.push(runDoc('transient', 'mallory', 0));
+    const release = await heldRow(store, 'AppX');
+    addTier();
+    chain.lag = (q) => (isFullScan(q) ? NOON - 1_000 : undefined);
+    await store.reconcile();
+    expect(ids(store)).toEqual(['r0']);
+    await release();
+    expect(ids(store)).toEqual(['r0', 'transient']);
+    chain.queries = [];
+    await store.poll();
+    expect(ownerQueries('mallory')).toHaveLength(1);
+  });
+
+  it('never lets a raw code overwrite a name resolved meanwhile', async () => {
+    chain.fail = appLookupFails;
+    const store = newStore();
+    await store.load();
+    chain.fail = undefined;
+    expect(appsOf(store)).toEqual({ r0: '0' });
+    chain.docs.testRun.push(runDoc('unseen', 'mallory', 0));
+    const release = await heldRow(store, '0');
+    chain.lag = (q) => (isFullScan(q) ? NOON - 1_000 : undefined);
+    await store.reconcile();
+    expect(appsOf(store)).toEqual({ r0: 'AppX' });
+    await release();
+    expect(appsOf(store)).toEqual({ r0: 'AppX', unseen: 'AppX' });
+  });
+
+  it('keeps reading rows under the shown names when a scan that resolved them is cancelled', async () => {
+    chain.fail = appLookupFails;
+    const store = newStore();
+    await store.load();
+    chain.fail = undefined;
+    at(61);
+    await cancelledScan(store);
+    expect(store.getState().cases[0].app).toBe('0');
+    chain.docs.testRun.push(runDoc('new', 'alice', 61));
+    await store.refreshTest('A-1', '0');
+    expect(appsOf(store)).toEqual({ r0: '0', new: '0' });
+  });
+
+  it('keeps run names matching the catalog when only the catalog read fails', async () => {
+    chain.fail = appLookupFails;
+    const store = newStore();
+    await store.load();
+    chain.fail = (q) => (q.documentTypeName === 'testCase' ? new Error('no catalog') : undefined);
+    chain.docs.testRun.push(runDoc('new', 'alice', 0));
+    await store.reconcile();
+    expect(store.getState().cases[0].app).toBe('0');
+    expect(appsOf(store)).toEqual({ r0: '0', new: '0' });
+    chain.fail = undefined;
+    await store.reconcile();
+    expect(store.getState().cases[0].app).toBe('AppX');
+    expect(appsOf(store)).toEqual({ r0: 'AppX', new: 'AppX' });
+  });
+
+  it('drops a row result of an earlier generation', async () => {
+    const store = newStore();
+    await store.load();
+    chain.docs.testRun.push(runDoc('old-generation', 'alice', 0));
+    const release = await heldRow(store, 'AppX');
+    chain.docs.testRun.pop();
+    await store.load();
+    await release();
+    expect(ids(store)).toEqual(['r0']);
   });
 });
