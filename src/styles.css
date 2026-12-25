@@ -852,12 +852,14 @@ button {
 }
 
 .prose a,
+.drawer-subtitle a,
 .run-notes a {
   color: var(--accent);
   text-decoration: none;
 }
 
 .prose a:hover,
+.drawer-subtitle a:hover,
 .run-notes a:hover {
   text-decoration: underline;
 }
@@ -885,6 +887,7 @@ button {
 }
 
 .test-ref:focus-visible,
+.drawer-subtitle a:focus-visible,
 .prose a:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
