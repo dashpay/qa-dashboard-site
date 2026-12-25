@@ -203,6 +203,16 @@ export default function App() {
     ? testKey(selectedView.testCase.app, selectedView.testCase.testId)
     : null;
 
+  // Tests of the shown app, which a description can refer to by id.
+  const testTitles = useMemo(
+    () => new Map(views.map((v) => [v.testCase.testId, v.testCase.title])),
+    [views],
+  );
+  const onOpenTest = useCallback(
+    (testId: string) => setSelected((cur) => ({ testId, app: cur?.app ?? null })),
+    [],
+  );
+
   const identityOf = useCallback(
     (ownerId: string) => identityName(ownerId, ownerNames, admins),
     [ownerNames, admins],
@@ -422,11 +432,15 @@ export default function App() {
         <>
           <div className="drawer-scrim" onClick={() => setSelected(null)} />
           <RunHistory
+            // A new test starts at the top of the drawer.
+            key={selectedKey}
             view={selectedView}
             release={release}
             identityOf={identityOf}
             claims={(liveSessions && selectedKey && claims.get(selectedKey)) || []}
             sessions={sessionsById}
+            tests={testTitles}
+            onOpenTest={onOpenTest}
             onClose={() => setSelected(null)}
           />
         </>
