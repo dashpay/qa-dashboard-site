@@ -1,27 +1,35 @@
 import type { MatrixCell } from '../data/compute';
 import { matrixKey } from '../data/compute';
-import type { Category, RunResult, Tier } from '../sdk/types';
-import { RESULT_LABEL } from '../sdk/types';
+import type { Category, DisplayResult, Tier } from '../sdk/types';
+import { resultGroupLabel } from '../sdk/types';
 
 interface Props {
   tiers: Tier[];
   categories: Category[];
   cells: Map<string, MatrixCell>;
+  currentFamily: string | null;
   onSelect: (tier: Tier, category: Category) => void;
   selected?: { tier: Tier | null; category: Category | null };
 }
 
 // Order in which a cell's "headline" health colour is decided (worst first).
-const HEALTH_ORDER: RunResult[] = ['fail', 'blocked', 'unknown', 'skipped', 'pass'];
+const HEALTH_ORDER: DisplayResult[] = [
+  'fail',
+  'blocked',
+  'unknown',
+  'pass-other',
+  'skipped',
+  'pass',
+];
 
-function cellHealth(cell: MatrixCell): RunResult {
+function cellHealth(cell: MatrixCell): DisplayResult {
   for (const r of HEALTH_ORDER) {
     if (cell.counts[r] > 0) return r;
   }
   return 'unknown';
 }
 
-export function StatusMatrix({ tiers, categories, cells, onSelect, selected }: Props) {
+export function StatusMatrix({ tiers, categories, cells, currentFamily, onSelect, selected }: Props) {
   if (tiers.length === 0 || categories.length === 0) {
     return (
       <section className="matrix-empty">
@@ -63,7 +71,7 @@ export function StatusMatrix({ tiers, categories, cells, onSelect, selected }: P
                 const isSelected =
                   selected?.tier === tier && selected?.category === category;
                 const breakdown = HEALTH_ORDER.filter((r) => cell.counts[r] > 0)
-                  .map((r) => `${RESULT_LABEL[r]}: ${cell.counts[r]}`)
+                  .map((r) => `${resultGroupLabel(r, currentFamily)}: ${cell.counts[r]}`)
                   .join(', ');
                 return (
                   <td key={category} className="matrix-cell">

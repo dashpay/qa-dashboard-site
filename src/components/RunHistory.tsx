@@ -6,9 +6,11 @@ import type { Claim } from '../data/sessions';
 import type { TestSession } from '../sdk/types';
 import { CLAIM_LABEL, describeClaim } from './claims';
 import { Elapsed } from './Elapsed';
+import { displayResult, otherRelease, type Release } from '../data/release';
 
 interface Props {
   view: TestCaseView | null;
+  release: Release;
   identityOf: (ownerId: string) => string;
   /** Live claims on this test. */
   claims: Claim[];
@@ -18,7 +20,7 @@ interface Props {
 }
 
 /** Drill-in panel: the full run history for one test case. */
-export function RunHistory({ view, identityOf, claims, sessions, onClose }: Props) {
+export function RunHistory({ view, release, identityOf, claims, sessions, onClose }: Props) {
   if (!view) return null;
   const tc = view.testCase;
 
@@ -27,7 +29,8 @@ export function RunHistory({ view, identityOf, claims, sessions, onClose }: Prop
       <div className="drawer-header">
         <div>
           <h2 className="drawer-title">
-            {tc.testId} <ResultBadge result={view.latestResult} />
+            {tc.testId}{' '}
+            <ResultBadge result={view.latestResult} otherRelease={view.latestOtherRelease} />
           </h2>
           <p className="drawer-subtitle">{tc.title}</p>
         </div>
@@ -113,7 +116,10 @@ export function RunHistory({ view, identityOf, claims, sessions, onClose }: Prop
             return (
               <li key={run.documentId} className="run-item">
                 <div className="run-item-head">
-                  <ResultBadge result={run.result} />
+                  <ResultBadge
+                    result={displayResult(run, release)}
+                    otherRelease={otherRelease(run, release)}
+                  />
                   <span className="run-when" title={formatTimestamp(run.executedAt)}>
                     {formatTimestamp(run.executedAt)}
                   </span>

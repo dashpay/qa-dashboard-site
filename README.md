@@ -157,6 +157,21 @@ contract read that gets no answer within 10 s is asked again, up to three times,
 so one stuck request cannot stall a load or stop the polling. Connecting to the
 network has no such deadline.
 
+### Which release a pass counts for
+
+A pass is green only on the **current release family**: the one of platform's
+default branch. A pass on any other family is purple and names it, such as
+`Pass (5.1)`. A test's latest result is its newest run on the current family;
+only without one does the newest run on another family show.
+
+A run stores just its `buildRef`, so the family is read from the platform
+repository at that commit ([`src/data/release.ts`](src/data/release.ts)). The
+protocol version decides, because a development branch keeps the previous
+release's package version until its first prerelease. **When a release family
+gets a new protocol version, add it to `FAMILY_OF_PROTOCOL` there.** Builds that
+are no commit fall back to the version they start with (`v5.2.0-dev.1`); one
+that tells nothing shows as `release unknown`.
+
 ## Scripts
 
 ```bash

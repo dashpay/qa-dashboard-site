@@ -101,8 +101,8 @@ function run(
   };
 }
 
-const B1 = 'v3.1-dev@fe13a1a';
-const B2 = 'v3.1-dev@7e5d628';
+const B1 = 'v5.1.3';
+const B2 = 'v5.2.0-dev.1';
 
 export const DEMO_RUNS: TestRun[] = [
   // CORE-05: history with a regression then recovery
@@ -113,7 +113,7 @@ export const DEMO_RUNS: TestRun[] = [
   run('CORE-05', 'pass', 5, 'devnet', B1),
   run('CORE-01', 'pass', 0.3, 'testnet', B2),
   run('CORE-01', 'pass', 4, 'testnet', B1),
-  run('CORE-10', 'pass', 1, 'testnet', B2, {
+  run('CORE-10', 'pass', 1, 'testnet', B1, {
     evidenceUrl: 'https://example.org/ci/run/1042',
   }),
   run('ID-01', 'pass', 0.5, 'testnet', B2),
@@ -137,9 +137,9 @@ export const DEMO_RUNS: TestRun[] = [
   }),
   run('SH-01', 'pass', 0.4, 'testnet', B2, { evidenceText: 'logs/shielded-sync-2026-06-10.txt' }),
   run('SH-01', 'fail', 6, 'devnet', B1, { notes: 'Note format skew (280→312B) decrypted nothing.' }),
-  run('SH-08', 'pass', 1.5, 'testnet', B2),
+  run('SH-08', 'pass', 1.5, 'testnet', B1),
   run('SH-10', 'skipped', 1.5, 'testnet', B2, { blockerReason: 'Anonymity set too small on testnet.' }),
-  run('SYS-01', 'pass', 1.1, 'testnet', B2),
+  run('SYS-01', 'pass', 1.1, 'testnet', B1),
 ];
 
 export function isDemoContract(contractId: string): boolean {
