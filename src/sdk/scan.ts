@@ -1,5 +1,6 @@
 // Paging rules for document queries that must be complete.
 
+import { toError } from './errors';
 import type { RawDocument } from './normalize';
 
 export const PAGE_LIMIT = 100; // Platform caps document queries at 100 per request.
@@ -91,7 +92,7 @@ async function scan(
       page = await fetchPage(startAfter);
     } catch (err) {
       signal?.throwIfAborted();
-      return failed(err instanceof Error ? err : new Error(String(err)));
+      return failed(toError(err));
     }
     const wrong = flaw(page, oneHeight);
     if (wrong) return failed(new Error(wrong));

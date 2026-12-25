@@ -2,6 +2,7 @@
 // free; useQaData binds it to React.
 
 import type { RunScan, SessionRead, OwnerRuns } from '../sdk/documents';
+import { toError } from '../sdk/errors';
 import type { Lookups, TestCase, TestRun, TestSession } from '../sdk/types';
 import { emptyLookups } from '../sdk/types';
 import { runApp } from '../sdk/normalize';
@@ -354,7 +355,7 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
         settle(signal, ok && scan.complete);
       } catch (err) {
         if (signal.aborted) return;
-        update({ status: 'error', error: err instanceof Error ? err : new Error(String(err)) });
+        update({ status: 'error', error: toError(err) });
       }
     },
 
