@@ -1,10 +1,19 @@
-import type { ImplStatus, RunResult } from '../sdk/types';
+import type { DisplayResult, ImplStatus } from '../sdk/types';
 import { IMPL_STATUS_LABEL, RESULT_LABEL } from '../sdk/types';
 
-export function ResultBadge({ result }: { result: RunResult }) {
+export function ResultBadge({
+  result,
+  otherRelease,
+}: {
+  result: DisplayResult;
+  /** Release of the run, when it is not the one under test. */
+  otherRelease?: string;
+}) {
+  const label = RESULT_LABEL[result === 'pass-other' ? 'pass' : result];
+  const text = otherRelease ? `${label} (${otherRelease})` : label;
   return (
-    <span className={`badge result result-${result}`} title={RESULT_LABEL[result]}>
-      {RESULT_LABEL[result]}
+    <span className={`badge result result-${result}`} title={text}>
+      {text}
     </span>
   );
 }

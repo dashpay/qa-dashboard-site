@@ -11,6 +11,8 @@
 
   --pass: #1f9d57;
   --pass-bg: #e6f6ec;
+  --pass-other: #7a52c7;
+  --pass-other-bg: #efe9fb;
   --fail: #d83a3a;
   --fail-bg: #fbe6e6;
   --blocked: #d98a00;
@@ -37,6 +39,8 @@
     --accent: #4d9bff;
 
     --pass-bg: #10301f;
+    --pass-other: #9b7ce6;
+    --pass-other-bg: #281d42;
     --fail-bg: #3a1717;
     --blocked-bg: #3a2c0c;
     --skipped-bg: #1f2632;
@@ -335,6 +339,7 @@ button {
 }
 
 .tally-pass { background: var(--pass-bg); }
+.tally-pass-other { background: var(--pass-other-bg); }
 .tally-fail { background: var(--fail-bg); }
 .tally-blocked { background: var(--blocked-bg); }
 .tally-skipped { background: var(--skipped-bg); }
@@ -410,6 +415,7 @@ button {
 }
 
 .matrix-button.health-pass { background: var(--pass-bg); border-color: var(--pass); }
+.matrix-button.health-pass-other { background: var(--pass-other-bg); border-color: var(--pass-other); }
 .matrix-button.health-fail { background: var(--fail-bg); border-color: var(--fail); }
 .matrix-button.health-blocked { background: var(--blocked-bg); border-color: var(--blocked); }
 .matrix-button.health-skipped { background: var(--skipped-bg); border-color: var(--skipped); }
@@ -438,6 +444,7 @@ button {
 }
 
 .dot-pass { background: var(--pass); }
+.dot-pass-other { background: var(--pass-other); }
 .dot-fail { background: var(--fail); }
 .dot-blocked { background: var(--blocked); }
 .dot-skipped { background: var(--skipped); }
@@ -494,6 +501,8 @@ button {
 }
 
 .result-pass { background: var(--pass-bg); color: var(--pass); }
+.result-pass-other { background: var(--pass-other-bg); color: var(--pass-other); }
+.pass-other-text { color: var(--pass-other); font-weight: 600; }
 .result-fail { background: var(--fail-bg); color: var(--fail); }
 .result-blocked { background: var(--blocked-bg); color: var(--blocked); }
 .result-skipped { background: var(--skipped-bg); color: var(--skipped); }

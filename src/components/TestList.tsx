@@ -4,8 +4,8 @@ import { ImplBadge, ResultBadge, TagChips } from './badges';
 import { ClaimBadge } from './claims';
 import { testKey, type Claim } from '../data/sessions';
 import { formatRelative } from '../format';
-import type { ImplStatus, RunResult } from '../sdk/types';
-import { CATEGORY_ORDER, LAYER_ORDER, TIER_ORDER } from '../sdk/types';
+import type { ImplStatus } from '../sdk/types';
+import { CATEGORY_ORDER, DISPLAY_RESULTS, LAYER_ORDER, TIER_ORDER } from '../sdk/types';
 
 type SortKey = 'testId' | 'tier' | 'layer' | 'category' | 'impl' | 'latest' | 'runs' | 'lastRun';
 type SortDir = 'asc' | 'desc';
@@ -31,7 +31,6 @@ const COLUMNS: Column[] = [
 
 // Enum columns sort by a meaningful order, not alphabetically.
 const IMPL_ORDER: ImplStatus[] = ['implemented', 'builder', 'mock', 'sdk-only', 'not-implemented', 'unknown'];
-const RESULT_ORDER: RunResult[] = ['pass', 'fail', 'blocked', 'skipped', 'unknown'];
 
 function orderIndex(value: string | null | undefined, order: readonly string[]): number {
   if (value == null) return order.length + 1; // nulls sort last (finite — avoids NaN on null vs null)
@@ -55,11 +54,11 @@ function compareBy(key: SortKey, a: TestCaseView, b: TestCaseView): number {
     case 'impl':
       return IMPL_ORDER.indexOf(a.testCase.implStatus) - IMPL_ORDER.indexOf(b.testCase.implStatus);
     case 'latest':
-      return RESULT_ORDER.indexOf(a.latestResult) - RESULT_ORDER.indexOf(b.latestResult);
+      return DISPLAY_RESULTS.indexOf(a.latestResult) - DISPLAY_RESULTS.indexOf(b.latestResult);
     case 'runs':
       return a.runCount - b.runCount;
     case 'lastRun':
-      return (a.latestRun?.executedAt ?? 0) - (b.latestRun?.executedAt ?? 0);
+      return (a.history[0]?.executedAt ?? 0) - (b.history[0]?.executedAt ?? 0);
   }
 }
 
@@ -172,10 +171,10 @@ export function TestList({
                 <ImplBadge status={tc.implStatus} />
               </td>
               <td>
-                <ResultBadge result={v.latestResult} />
+                <ResultBadge result={v.latestResult} otherRelease={v.latestOtherRelease} />
               </td>
               <td className="num">{v.runCount}</td>
-              <td className="nowrap">{formatRelative(v.latestRun?.executedAt)}</td>
+              <td className="nowrap">{formatRelative(v.history[0]?.executedAt)}</td>
               <td className="tags-col">
                 <TagChips tags={tc.tags} />
               </td>

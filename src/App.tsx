@@ -3,6 +3,8 @@ import type { AppConfig } from './config';
 import { isConfigured, loadConfig } from './config';
 import { resetConnections } from './sdk/client';
 import { useQaData } from './data/useQaData';
+import { useRelease } from './data/useRelease';
+import { isDemoContract } from './data/demo';
 import { watchChainStale } from './data/chainStale';
 import { bindSelection, toggleSelection, type Selection } from './data/selection';
 import {
@@ -169,14 +171,17 @@ export default function App() {
     setSelected((cur) => bindSelection(cur, app));
   }, [options, filters.app]);
 
+  const release = useRelease(runs, ready && config !== null && !isDemoContract(config.contractId));
+
   const views = useMemo(() => {
     if (!ready) return [];
-    return buildViews(cases, runs, {
-      app: filters.app,
-      network: filters.network,
-      buildRef: filters.buildRef,
-    });
-  }, [ready, cases, runs, filters.app, filters.network, filters.buildRef]);
+    return buildViews(
+      cases,
+      runs,
+      { app: filters.app, network: filters.network, buildRef: filters.buildRef },
+      release,
+    );
+  }, [ready, cases, runs, filters.app, filters.network, filters.buildRef, release]);
 
   const summary = useMemo(() => buildSummary(views), [views]);
   const matrix = useMemo(() => buildMatrix(views), [views]);
@@ -350,17 +355,26 @@ export default function App() {
                 />
               )}
 
-              <SummaryCounts summary={summary} />
+              <SummaryCounts summary={summary} currentFamily={release.current} />
 
               <h2 className="section-title">Status matrix — tier × category</h2>
               <p className="section-hint">
                 Each cell shows the number of test cases and a breakdown of their{' '}
-                <em>latest</em> result. Click a cell to filter the list below.
+                <em>latest</em> result.
+                {release.current && (
+                  <>
+                    {' '}
+                    Green is a pass on {release.current}, the current release;{' '}
+                    <span className="pass-other-text">purple</span> passed only on another one.
+                  </>
+                )}{' '}
+                Click a cell to filter the list below.
               </p>
               <StatusMatrix
                 tiers={matrix.tiers}
                 categories={matrix.categories}
                 cells={matrix.cells}
+                currentFamily={release.current}
                 onSelect={onSelectCell}
                 selected={{ tier: filters.tier, category: filters.category }}
               />
@@ -369,6 +383,7 @@ export default function App() {
               <FilterBar
                 filters={filters}
                 options={options}
+                currentFamily={release.current}
                 onChange={setFilters}
                 resultCount={filtered.length}
                 totalCount={views.length}
@@ -402,6 +417,7 @@ export default function App() {
           <div className="drawer-scrim" onClick={() => setSelected(null)} />
           <RunHistory
             view={selectedView}
+            release={release}
             identityOf={identityOf}
             claims={(liveSessions && selectedKey && claims.get(selectedKey)) || []}
             sessions={sessionsById}

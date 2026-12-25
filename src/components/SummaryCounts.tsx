@@ -1,9 +1,13 @@
 import type { Summary } from '../data/compute';
-import { RUN_RESULTS } from '../sdk/types';
-import { RESULT_LABEL } from '../sdk/types';
+import { DISPLAY_RESULTS, resultGroupLabel } from '../sdk/types';
 import { formatRelative } from '../format';
 
-export function SummaryCounts({ summary }: { summary: Summary }) {
+interface Props {
+  summary: Summary;
+  currentFamily: string | null;
+}
+
+export function SummaryCounts({ summary, currentFamily }: Props) {
   return (
     <section className="summary" aria-label="Summary">
       <div className="summary-grid">
@@ -14,10 +18,10 @@ export function SummaryCounts({ summary }: { summary: Summary }) {
         <Stat label="Last run" value={formatRelative(summary.lastRunAt)} />
       </div>
       <div className="result-tally" role="list" aria-label="Latest result breakdown">
-        {RUN_RESULTS.map((r) => (
+        {DISPLAY_RESULTS.map((r) => (
           <div key={r} role="listitem" className={`tally tally-${r}`}>
             <span className="tally-count">{summary.resultCounts[r]}</span>
-            <span className="tally-label">{RESULT_LABEL[r]}</span>
+            <span className="tally-label">{resultGroupLabel(r, currentFamily)}</span>
           </div>
         ))}
       </div>

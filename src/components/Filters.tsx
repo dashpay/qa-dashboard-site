@@ -1,7 +1,7 @@
 import type { Filters, FilterOptions } from '../data/compute';
 import { clearFilters, EMPTY_FILTERS } from '../data/compute';
-import type { ImplStatus, RunResult } from '../sdk/types';
-import { IMPL_STATUS_LABEL, RESULT_LABEL, RUN_RESULTS } from '../sdk/types';
+import type { DisplayResult, ImplStatus } from '../sdk/types';
+import { DISPLAY_RESULTS, IMPL_STATUS_LABEL, resultGroupLabel } from '../sdk/types';
 
 const IMPL_STATUSES: ImplStatus[] = [
   'implemented',
@@ -15,6 +15,7 @@ const IMPL_STATUSES: ImplStatus[] = [
 interface Props {
   filters: Filters;
   options: FilterOptions;
+  currentFamily: string | null;
   onChange: (next: Filters) => void;
   resultCount: number;
   totalCount: number;
@@ -26,6 +27,7 @@ interface Props {
 export function FilterBar({
   filters,
   options,
+  currentFamily,
   onChange,
   resultCount,
   totalCount,
@@ -85,8 +87,11 @@ export function FilterBar({
       <Select
         label="Result"
         value={filters.result === 'any' ? '' : filters.result}
-        onChange={(v) => set('result', (v || 'any') as RunResult | 'any')}
-        options={RUN_RESULTS.map((r) => ({ value: r, label: RESULT_LABEL[r] }))}
+        onChange={(v) => set('result', (v || 'any') as DisplayResult | 'any')}
+        options={DISPLAY_RESULTS.map((r) => ({
+          value: r,
+          label: resultGroupLabel(r, currentFamily),
+        }))}
       />
       <Select
         label="Impl"

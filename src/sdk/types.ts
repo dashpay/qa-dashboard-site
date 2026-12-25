@@ -170,7 +170,18 @@ export function emptyLookups(): Lookups {
   return { tier: new Map(), category: new Map(), app: new Map() };
 }
 
-export const RUN_RESULTS: RunResult[] = ['pass', 'fail', 'blocked', 'skipped', 'unknown'];
+/** A result as the dashboard shows it: a pass counts as `pass` only on the
+ *  release family under test, and as `pass-other` on any other. */
+export type DisplayResult = RunResult | 'pass-other';
+
+export const DISPLAY_RESULTS: DisplayResult[] = [
+  'pass',
+  'pass-other',
+  'fail',
+  'blocked',
+  'skipped',
+  'unknown',
+];
 
 export const IMPL_STATUS_LABEL: Record<ImplStatus, string> = {
   implemented: '✅ Implemented',
@@ -188,3 +199,10 @@ export const RESULT_LABEL: Record<RunResult, string> = {
   skipped: 'Skipped',
   unknown: 'No runs',
 };
+
+/** Name of a group of results, given the release family under test. */
+export function resultGroupLabel(result: DisplayResult, currentFamily: string | null): string {
+  if (result === 'pass-other') return currentFamily ? `Pass, not on ${currentFamily}` : 'Pass, other release';
+  if (result === 'pass' && currentFamily) return `Pass on ${currentFamily}`;
+  return RESULT_LABEL[result];
+}

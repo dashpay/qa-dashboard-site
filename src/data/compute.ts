@@ -4,19 +4,23 @@
 
 import type {
   Category,
+  DisplayResult,
   ImplStatus,
-  RunResult,
   TestCase,
   TestRun,
   Tier,
 } from '../sdk/types';
-import { byKnownOrder, CATEGORY_ORDER, RUN_RESULTS, TIER_ORDER } from '../sdk/types';
+import { byKnownOrder, CATEGORY_ORDER, TIER_ORDER } from '../sdk/types';
+import { displayResult, NO_RELEASE, otherRelease, type Release } from './release';
 import { compareLatest, testKey } from './sessions';
 
 export interface TestCaseView {
   testCase: TestCase;
+  /** Newest run on the current release family, else the newest of all. */
   latestRun: TestRun | null;
-  latestResult: RunResult; // 'unknown' when there are no (matching) runs
+  latestResult: DisplayResult; // 'unknown' when there are no (matching) runs
+  /** Release of `latestRun`, when it is not the current family. */
+  latestOtherRelease?: string;
   runCount: number;
   history: TestRun[]; // newest first
 }
@@ -28,7 +32,7 @@ export interface Filters {
   tier: Tier | null;
   category: Category | null;
   tag: string | null;
-  result: RunResult | 'any';
+  result: DisplayResult | 'any';
   implStatus: ImplStatus | 'any';
   search: string;
 }
@@ -58,21 +62,21 @@ export interface MatrixCell {
   tier: Tier;
   category: Category;
   total: number;
-  counts: Record<RunResult, number>;
+  counts: Record<DisplayResult, number>;
 }
 
 export interface Summary {
   totalCases: number;
   totalRuns: number;
-  resultCounts: Record<RunResult, number>;
+  resultCounts: Record<DisplayResult, number>;
   implCounts: Record<ImplStatus, number>;
   lastRunAt: number | null;
   distinctBuilds: number;
   distinctNetworks: number;
 }
 
-function emptyResultCounts(): Record<RunResult, number> {
-  return { pass: 0, fail: 0, blocked: 0, skipped: 0, unknown: 0 };
+function emptyResultCounts(): Record<DisplayResult, number> {
+  return { pass: 0, 'pass-other': 0, fail: 0, blocked: 0, skipped: 0, unknown: 0 };
 }
 
 /** Group runs by test, (app, testId), newest first. */
@@ -129,6 +133,7 @@ export function buildViews(
   cases: TestCase[],
   runs: TestRun[],
   filters: Pick<Filters, 'network' | 'buildRef' | 'app'>,
+  release: Release = NO_RELEASE,
 ): TestCaseView[] {
   const scopedCases = filters.app ? cases.filter((c) => c.app === filters.app) : cases;
   const scopedRuns = runs.filter(
@@ -143,11 +148,14 @@ export function buildViews(
 
   for (const testCase of scopedCases) {
     const history = byTest.get(testKey(testCase.app, testCase.testId)) ?? [];
-    const latestRun = history[0] ?? null;
+    // A later run on another release says nothing about the current one.
+    const latestRun =
+      history.find((r) => otherRelease(r, release) === undefined) ?? history[0] ?? null;
     views.push({
       testCase,
       latestRun,
-      latestResult: latestRun ? latestRun.result : 'unknown',
+      latestResult: latestRun ? displayResult(latestRun, release) : 'unknown',
+      latestOtherRelease: latestRun ? otherRelease(latestRun, release) : undefined,
       runCount: history.length,
       history,
     });
@@ -251,8 +259,6 @@ export function buildSummary(views: TestCaseView[]): Summary {
     distinctNetworks: networks.size,
   };
 }
-
-export { RUN_RESULTS };
 
 /** Drop every filter except the app, which scopes the whole page. */
 export function clearFilters(filters: Filters): Filters {
