@@ -41,7 +41,13 @@ export const DEMO_CASES: TestCase[] = [
     planCommit: 'fe13a1ae',
   }),
   tc('CORE-05', 'Send Core L1 transaction', 'Essential', 'Core', 'Core', 'implemented', {
-    description: 'The canonical Essential action — broadcast, balance drop, history row.',
+    description:
+      'Send flow (`SendTransactionView`, mode Core→Core) → `ManagedPlatformWallet.sendToAddresses`. '
+      + '**Prerequisites:** a wallet from `CORE-01` holding at least 0.01 DASH. '
+      + '**Steps & pass:** (1) Enter an address and an amount, then **Send**. Pass: the transaction is '
+      + 'broadcast and the balance drops by the amount and the fee. (2) Open the history. Pass: the '
+      + 'transaction is the first row. (3) Send more than the balance. Pass: **refused before signing**; '
+      + 'nothing is sent (#7644).',
     entryPoint: 'SendTransactionView',
     prerequisites: 'Funded Core wallet with mature UTXOs.',
   }),

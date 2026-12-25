@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import type { TestCaseView } from '../data/compute';
 import { ImplBadge, ResultBadge, TagChips } from './badges';
 import { ClaimBadge } from './claims';
+import { InlineText } from './Prose';
 import { testKey, type Claim } from '../data/sessions';
 import { formatRelative } from '../format';
 import type { ImplStatus } from '../sdk/types';
@@ -161,7 +162,9 @@ export function TestList({
             >
               <td>
                 <span className="test-id">{tc.testId}</span>
-                <span className="test-title">{tc.title}</span>
+                <span className="test-title" title={tc.title}>
+                  <InlineText text={tc.title} plain />
+                </span>
                 {claimed && <ClaimBadge claims={claimed} identityOf={identityOf} />}
               </td>
               <td>{tc.tier ?? '—'}</td>

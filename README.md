@@ -6,6 +6,10 @@ when the contract has it, `testSession`), computes the latest result per test
 client-side, and renders who is testing right now, a tier × category status
 matrix, per-test run history, summary counts, and filters.
 
+A test's description is one line of Markdown from its test plan. The test's
+panel shows it as labelled sections and numbered steps, links pull request
+numbers to GitHub, and opens another test of the same app from its id.
+
 - **Read-only (v1):** no wallet, no signing, no writes. Queries are
   proof-verified via the [Evo SDK](https://www.npmjs.com/package/@dashevo/evo-sdk)
   (`trusted` mode pre-fetches quorum keys and verifies Platform proofs).
@@ -200,6 +204,7 @@ to bake the live contract into the deployed bundle.
 ```
 src/
   config.ts              # contract id + network resolution (URL/LS/json/env)
+  prose.ts               # a test's description as sections, steps, links (pure)
   sdk/
     client.ts            # Evo SDK connection (trusted, memoised per network)
     documents.ts         # fetch cases / runs / sessions / admins (+ demo short-circuit)

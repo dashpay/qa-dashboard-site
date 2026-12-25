@@ -6,6 +6,7 @@ import type { Claim } from '../data/sessions';
 import type { TestSession } from '../sdk/types';
 import { CLAIM_LABEL, describeClaim } from './claims';
 import { Elapsed } from './Elapsed';
+import { Description, InlineText } from './Prose';
 import { displayResult, otherRelease, type Release } from '../data/release';
 
 interface Props {
@@ -16,13 +17,26 @@ interface Props {
   claims: Claim[];
   /** Loaded sessions by document id, to name the agent behind a run. */
   sessions: Map<string, TestSession>;
+  /** Titles of the shown app's tests by id, for references between tests. */
+  tests: ReadonlyMap<string, string>;
+  onOpenTest: (testId: string) => void;
   onClose: () => void;
 }
 
 /** Drill-in panel: the full run history for one test case. */
-export function RunHistory({ view, release, identityOf, claims, sessions, onClose }: Props) {
+export function RunHistory({
+  view,
+  release,
+  identityOf,
+  claims,
+  sessions,
+  tests,
+  onOpenTest,
+  onClose,
+}: Props) {
   if (!view) return null;
   const tc = view.testCase;
+  const references = { tests, self: tc.testId, onOpenTest };
 
   return (
     <aside className="drawer" role="dialog" aria-label={`Run history for ${tc.testId}`}>
@@ -32,7 +46,9 @@ export function RunHistory({ view, release, identityOf, claims, sessions, onClos
             {tc.testId}{' '}
             <ResultBadge result={view.latestResult} otherRelease={view.latestOtherRelease} />
           </h2>
-          <p className="drawer-subtitle">{tc.title}</p>
+          <p className="drawer-subtitle">
+            <InlineText text={tc.title} {...references} />
+          </p>
         </div>
         <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
           ✕
@@ -87,20 +103,27 @@ export function RunHistory({ view, release, identityOf, claims, sessions, onClos
         )}
       </dl>
 
-      {tc.description && <p className="drawer-desc">{tc.description}</p>}
-      {tc.entryPoint && (
-        <p className="drawer-desc">
-          <strong>Entry point:</strong> {tc.entryPoint}
-        </p>
-      )}
+      {tc.description && <Description text={tc.description} {...references} />}
       {tc.prerequisites && (
-        <p className="drawer-desc">
-          <strong>Prerequisites:</strong> {tc.prerequisites}
-        </p>
+        <div className="prose">
+          <h4 className="prose-heading">Prerequisites</h4>
+          <p className="prose-line">
+            <InlineText text={tc.prerequisites} {...references} />
+          </p>
+        </div>
       )}
-      {tc.planCommit && (
-        <p className="drawer-desc muted">
-          <strong>Plan commit:</strong> <code className="mono">{tc.planCommit}</code>
+      {(tc.planCommit || tc.entryPoint) && (
+        <p className="drawer-source muted">
+          {tc.planCommit && (
+            <span>
+              Plan commit <code className="mono">{tc.planCommit}</code>
+            </span>
+          )}
+          {tc.entryPoint && (
+            <span>
+              Entry point <code className="mono">{tc.entryPoint}</code>
+            </span>
+          )}
         </p>
       )}
 
@@ -143,10 +166,14 @@ export function RunHistory({ view, release, identityOf, claims, sessions, onClos
                 </div>
                 {run.blockerReason && (
                   <p className="run-notes">
-                    <strong>Blocked:</strong> {run.blockerReason}
+                    <strong>Blocked:</strong> <InlineText text={run.blockerReason} {...references} />
                   </p>
                 )}
-                {run.notes && <p className="run-notes">{run.notes}</p>}
+                {run.notes && (
+                  <p className="run-notes">
+                    <InlineText text={run.notes} {...references} />
+                  </p>
+                )}
               </li>
             );
           })}
