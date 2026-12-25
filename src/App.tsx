@@ -116,6 +116,12 @@ export default function App() {
     autoRefresh,
     setAutoRefresh,
   } = useQaData(config);
+  // The SDK remembers the nodes it stopped using, so a load that failed because
+  // none was left would fail again on the same connection.
+  const onRetry = useCallback(() => {
+    resetConnections();
+    reload();
+  }, [reload]);
   // `testKey` of every row being refreshed.
   const [pendingKeys, setPendingKeys] = useState<ReadonlySet<string>>(new Set());
   const [refreshNote, setRefreshNote] = useState<string | null>(null);
@@ -320,7 +326,7 @@ export default function App() {
                 selected network and expose <code>{config!.testCaseDocumentType}</code> /{' '}
                 <code>{config!.testRunDocumentType}</code> document types.
               </p>
-              <button type="button" className="primary" onClick={reload}>
+              <button type="button" className="primary" onClick={onRetry}>
                 Retry
               </button>
             </div>
