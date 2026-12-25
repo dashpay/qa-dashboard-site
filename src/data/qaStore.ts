@@ -7,9 +7,11 @@ import type { Lookups, TestCase, TestRun, TestSession } from '../sdk/types';
 import { emptyLookups } from '../sdk/types';
 import { runApp } from '../sdk/normalize';
 import { mergeRuns } from './compute';
+import { LONGEST_RANGE_MS } from './timeline';
 
 export const RECONCILE_INTERVAL_MS = 60 * 60_000;
 export const ADMIN_RELOAD_MS = 5 * 60_000;
+export const HISTORY_RELOAD_MS = 5 * 60_000;
 
 /** Every read takes the signal of the generation asking, and ends with it. */
 export interface QaSource {
@@ -30,6 +32,11 @@ export interface QaSource {
   ) => Promise<TestRun[]>;
   supportsSessions: (signal: AbortSignal) => Promise<boolean>;
   fetchSessions: (lookups: Lookups, signal: AbortSignal) => Promise<SessionRead>;
+  fetchSessionHistory: (
+    since: number,
+    lookups: Lookups,
+    signal: AbortSignal,
+  ) => Promise<TestSession[]>;
   fetchAdmins: (signal: AbortSignal) => Promise<Map<string, string>>;
 }
 
@@ -54,6 +61,10 @@ export interface QaState {
   chainNow: number | undefined;
   admins: Map<string, string>;
   coverage: Map<string, Coverage>;
+  /** Sessions of every status over the longest period the timeline shows.
+   *  Read only once the timeline has asked for them. */
+  sessionHistory: TestSession[];
+  sessionHistoryStatus: 'idle' | 'loading' | 'ready' | 'error';
   /** Device time of the last fully successful load or poll. */
   updatedAt: number | undefined;
   refreshFailed: boolean;
@@ -69,6 +80,8 @@ export interface QaStore {
   /** Full scan of all runs and the catalog; resolves to the number of new runs. */
   reconcile: () => Promise<number>;
   refreshTest: (testId: string, app?: string) => Promise<void>;
+  /** Start reading past sessions, and keep them current from then on. */
+  loadSessionHistory: () => Promise<void>;
   dispose: () => void;
 }
 
@@ -102,6 +115,8 @@ const INITIAL: QaState = {
   chainNow: undefined,
   admins: new Map(),
   coverage: new Map(),
+  sessionHistory: [],
+  sessionHistoryStatus: 'idle',
   updatedAt: undefined,
   refreshFailed: false,
 };
@@ -133,6 +148,11 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
   let adminsReadAt: number | undefined;
   /** Identities that already caused an admin reload. */
   let adminsAsked = new Set<string>();
+  /** Set once the timeline has been opened; it outlives a reload. */
+  let historyWanted = false;
+  let historyReadAt: number | undefined;
+  /** The active sessions shown when the history was last read. */
+  let historyActive = '';
   let queue: Promise<unknown> = Promise.resolve();
 
   function update(patch: Partial<QaState>) {
@@ -231,6 +251,42 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
   }
 
   /**
+   * Past sessions, when the timeline wants them: read again every few minutes,
+   * and at once when the set of active sessions changes, since one that left
+   * it has just ended.
+   */
+  async function readHistory(signal: AbortSignal): Promise<boolean> {
+    if (!historyWanted || state.sessionsSupported === null) return true;
+    if (!state.sessionsSupported) {
+      if (state.sessionHistoryStatus !== 'ready') update({ sessionHistoryStatus: 'ready' });
+      return true;
+    }
+    const active = state.sessions
+      .map((s) => s.documentId)
+      .sort()
+      .join();
+    const due =
+      historyReadAt === undefined ||
+      now() - historyReadAt >= HISTORY_RELOAD_MS ||
+      active !== historyActive;
+    if (!due) return true;
+    try {
+      const sessions = await source.fetchSessionHistory(now() - LONGEST_RANGE_MS, lookups, signal);
+      if (signal.aborted) return true;
+      historyReadAt = now();
+      historyActive = active;
+      update({ sessionHistory: sessions, sessionHistoryStatus: 'ready' });
+      return true;
+    } catch {
+      // What was read before stays shown.
+      if (!signal.aborted && state.sessionHistoryStatus !== 'ready') {
+        update({ sessionHistoryStatus: 'error' });
+      }
+      return false;
+    }
+  }
+
+  /**
    * Read what one writer recorded since its watermark, or since the start of
    * its oldest session when that is not covered yet. The watermark only ever
    * comes from this writer's own proofs.
@@ -302,7 +358,9 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
     const others = new Set([...state.coverage.keys(), ...state.admins.keys(), ...seenOwners()]);
     for (const owner of claimants) others.delete(owner);
     const othersOk = await readWriters(signal, others, sessions);
-    return snapshot.ok && claimantsOk && adminsOk && othersOk;
+    if (signal.aborted) return true;
+    const historyOk = await readHistory(signal);
+    return snapshot.ok && claimantsOk && adminsOk && othersOk && historyOk;
   }
 
   function settle(signal: AbortSignal, ok: boolean) {
@@ -326,8 +384,13 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
       adminsReadAt = undefined;
       adminsAsked = new Set();
       scanFailed = false;
+      historyReadAt = undefined;
       queue = Promise.resolve();
-      update({ ...INITIAL, status: 'loading' });
+      update({
+        ...INITIAL,
+        status: 'loading',
+        sessionHistoryStatus: historyWanted ? 'loading' : 'idle',
+      });
       try {
         // Lookups (tier/category/app code→name) first, so documents resolve
         // their integer codes.
@@ -412,6 +475,18 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
       } catch (err) {
         if (!signal.aborted) throw err;
       }
+    },
+
+    loadSessionHistory() {
+      if (historyWanted) return Promise.resolve();
+      historyWanted = true;
+      update({ sessionHistoryStatus: 'loading' });
+      // A load still under way reads them itself, at the end.
+      if (state.status !== 'ready') return Promise.resolve();
+      const { signal } = lifetime;
+      return exclusive(async () => {
+        if (!signal.aborted) await readHistory(signal);
+      });
     },
 
     dispose() {

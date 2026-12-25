@@ -209,7 +209,7 @@ export function normalizeTestRun(
   };
 }
 
-const SESSION_STATUSES: readonly string[] = ['active', 'completed', 'abandoned'];
+export const SESSION_STATUSES: readonly string[] = ['active', 'completed', 'abandoned'];
 
 /** Code 0 is a real value, so only an absent property counts as missing. */
 function toInt(value: unknown): number | undefined {

@@ -6,6 +6,11 @@ when the contract has it, `testSession`), computes the latest result per test
 client-side, and renders who is testing right now, a tier × category status
 matrix, per-test run history, summary counts, and filters.
 
+The **Timeline** screen shows every result recorded over the last 6 months,
+30 days, 7 days, 3 days or 1 day: one row per app, a bar per step of time
+stacked by result, and the test sessions above the bars. A click on a bar or on
+a session lists what it holds, and each result opens its test.
+
 A test's description is one line of Markdown from its test plan. The test's
 panel shows it as labelled sections and numbered steps, links pull request
 numbers to GitHub, and opens another test of the same app from its id.
@@ -77,6 +82,8 @@ Copy that `contractId` into whichever layer fits:
 ### Deep links
 
 - `?demo=1` — load the bundled demo dataset.
+- `?view=timeline&range=7d` — open the timeline on a period (`6mo`, `30d`, `7d`,
+  `3d` or `1d`).
 - `?contract=<base58>&network=testnet` — point at a specific contract.
 - `?test=CORE-05&app=SwiftExampleApp` — open that test's run-history drawer on
   load. Test ids repeat across apps; without `&app=` the app last viewed is used.

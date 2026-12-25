@@ -6,6 +6,7 @@ import {
   fetchRunsByOwner,
   fetchRunsForTest,
   resolveOwnerNames,
+  fetchSessionHistory,
   fetchSessions,
   fetchTestCases,
   scanTestRuns,
@@ -191,6 +192,39 @@ describe('fetchSessions', () => {
     };
     expect((await fetchSessions(CONFIG)).sessions).toHaveLength(120);
     expect(chain.queries.filter((q) => !q.startAfter)).toHaveLength(2);
+  });
+});
+
+describe('fetchSessionHistory', () => {
+  it('reads sessions of every status written since the given time', async () => {
+    chain.docs.testSession = [
+      sessionDoc('old', NOW - 50 * HOUR, 'completed'),
+      sessionDoc('done', NOW - 30 * HOUR, 'completed'),
+      sessionDoc('dropped', NOW - 20 * HOUR, 'abandoned'),
+      sessionDoc('expired', NOW - 26 * HOUR),
+      sessionDoc('live', NOW - 1_000),
+    ];
+    const sessions = await fetchSessionHistory(CONFIG, NOW - 48 * HOUR);
+    expect(sessions.map((s) => s.documentId).sort()).toEqual(['done', 'dropped', 'expired', 'live']);
+    expect(chain.queries.map((q) => q.where)).toEqual(
+      ['active', 'completed', 'abandoned'].map((status) => [
+        ['status', '==', status],
+        ['$updatedAt', '>', NOW - 48 * HOUR],
+      ]),
+    );
+  });
+
+  it('reads past the first page of one status', async () => {
+    chain.docs.testSession = Array.from({ length: 130 }, (_, i) =>
+      sessionDoc(`s${1000 + i}`, NOW - HOUR, 'completed'),
+    );
+    expect(await fetchSessionHistory(CONFIG, 0)).toHaveLength(130);
+  });
+
+  it('fails as a whole when one status cannot be read', async () => {
+    chain.docs.testSession = [sessionDoc('done', NOW - HOUR, 'completed')];
+    chain.fail = (q) => (q.where?.[0][2] === 'abandoned' ? new Error('nope') : undefined);
+    await expect(fetchSessionHistory(CONFIG, 0)).rejects.toThrow('nope');
   });
 });
 

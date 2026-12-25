@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CONFIG, createFakeChain, deferred, fakeDoc, type Query } from '../test/fakeChain';
 import { buildViews, deriveFilterOptions } from './compute';
-import { createQaStore, runsLoaded } from './qaStore';
+import { createQaStore, HISTORY_RELOAD_MS, runsLoaded } from './qaStore';
+import { LONGEST_RANGE_MS } from './timeline';
 import { createSource } from './source';
 
 let chain = createFakeChain(0);
@@ -209,6 +210,133 @@ describe('writer coverage', () => {
     at(61);
     await store.poll();
     expect(ids(store)).toEqual(['r0', 'transient']);
+  });
+});
+
+describe('past sessions for the timeline', () => {
+  const ended = (id: string, minute: number, status = 'completed') => {
+    const doc = sessionDoc(id, 'alice', minute);
+    doc.properties.status = status;
+    return doc;
+  };
+  const isHistoryRead = (q: Query) =>
+    q.documentTypeName === 'testSession' && q.where?.[0][2] !== 'active';
+  const history = (store: ReturnType<typeof newStore>) =>
+    store
+      .getState()
+      .sessionHistory.map((s) => s.documentId)
+      .sort();
+
+  it('are not read until the timeline asks', async () => {
+    chain.docs.testSession = [ended('done', -30)];
+    const store = newStore();
+    await store.load();
+    at(1);
+    await store.poll();
+    expect(store.getState().sessionHistoryStatus).toBe('idle');
+    expect(chain.queries.some(isHistoryRead)).toBe(false);
+  });
+
+  it('are read once asked for, every status, as far back as the longest period', async () => {
+    chain.docs.testSession = [
+      ended('done', -30),
+      ended('dropped', -20, 'abandoned'),
+      sessionDoc('live', 'alice', -1),
+    ];
+    const store = newStore();
+    await store.load();
+    await store.loadSessionHistory();
+    expect(store.getState().sessionHistoryStatus).toBe('ready');
+    expect(history(store)).toEqual(['done', 'dropped', 'live']);
+    expect(chain.queries.find(isHistoryRead)?.where?.[1]).toEqual([
+      '$updatedAt',
+      '>',
+      NOON - LONGEST_RANGE_MS,
+    ]);
+  });
+
+  it('are read by a load that was still under way when they were asked for', async () => {
+    chain.docs.testSession = [ended('done', -30)];
+    const store = newStore();
+    const loading = store.load();
+    void store.loadSessionHistory();
+    expect(store.getState().sessionHistoryStatus).toBe('loading');
+    await loading;
+    expect(history(store)).toEqual(['done']);
+  });
+
+  it('are read again only every few minutes while nothing changes', async () => {
+    const store = newStore();
+    await store.load();
+    await store.loadSessionHistory();
+    chain.docs.testSession = [ended('done', 0)];
+    chain.queries = [];
+    at(1);
+    await store.poll();
+    expect(chain.queries.some(isHistoryRead)).toBe(false);
+    expect(history(store)).toEqual([]);
+    at(1 + HISTORY_RELOAD_MS / MIN);
+    await store.poll();
+    expect(history(store)).toEqual(['done']);
+  });
+
+  it('are read at once when an active session ends', async () => {
+    chain.docs.testSession = [sessionDoc('s1', 'alice', -1)];
+    const store = newStore();
+    await store.load();
+    await store.loadSessionHistory();
+    chain.docs.testSession = [ended('s1', -1)];
+    at(1);
+    await store.poll();
+    expect(store.getState().sessions).toHaveLength(0);
+    expect(store.getState().sessionHistory.map((s) => [s.documentId, s.status])).toEqual([
+      ['s1', 'completed'],
+    ]);
+  });
+
+  it('keep what was read when a later read fails, and say the refresh failed', async () => {
+    chain.docs.testSession = [ended('done', -30)];
+    const store = newStore();
+    await store.load();
+    await store.loadSessionHistory();
+    chain.fail = (q) => (isHistoryRead(q) ? new Error('nope') : undefined);
+    at(1 + HISTORY_RELOAD_MS / MIN);
+    await expect(store.poll()).rejects.toThrow();
+    expect(history(store)).toEqual(['done']);
+    expect(store.getState().sessionHistoryStatus).toBe('ready');
+    expect(store.getState().refreshFailed).toBe(true);
+  });
+
+  it('report an error when the first read fails, then recover', async () => {
+    chain.docs.testSession = [ended('done', -30)];
+    const store = newStore();
+    await store.load();
+    chain.fail = (q) => (isHistoryRead(q) ? new Error('nope') : undefined);
+    await store.loadSessionHistory();
+    expect(store.getState().sessionHistoryStatus).toBe('error');
+    chain.fail = undefined;
+    at(1);
+    await store.poll();
+    expect(store.getState().sessionHistoryStatus).toBe('ready');
+    expect(history(store)).toEqual(['done']);
+  });
+
+  it('are still wanted after a reload', async () => {
+    chain.docs.testSession = [ended('done', -30)];
+    const store = newStore();
+    await store.load();
+    await store.loadSessionHistory();
+    await store.load();
+    expect(history(store)).toEqual(['done']);
+  });
+
+  it('are ready and empty on a contract without sessions', async () => {
+    chain.hasSessions = false;
+    const store = newStore();
+    await store.load();
+    await store.loadSessionHistory();
+    expect(store.getState().sessionHistoryStatus).toBe('ready');
+    expect(chain.queries.some((q) => q.documentTypeName === 'testSession')).toBe(false);
   });
 });
 

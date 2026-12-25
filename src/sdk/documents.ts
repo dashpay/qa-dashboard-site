@@ -4,6 +4,7 @@ import type { AppConfig } from '../config';
 import {
   DEMO_ADMINS,
   DEMO_CASES,
+  demoPastSessions,
   demoRuns,
   demoSessions,
   isDemoContract,
@@ -14,6 +15,7 @@ import {
   normalizeTestCase,
   normalizeTestRun,
   normalizeTestSession,
+  SESSION_STATUSES,
   type RawDocument,
 } from './normalize';
 import { PAGE_LIMIT, scanAll, scanAtOneHeight, scanPages, type PageFetcher } from './scan';
@@ -301,6 +303,49 @@ export async function fetchSessions(
     chainNow: scan.provenAt!,
     height: scan.height!,
   };
+}
+
+/**
+ * Sessions of every status last written after `since`, for looking back: the
+ * finished ones, and the ones that ran out without being closed. Each status
+ * is read at one block height.
+ */
+export async function fetchSessionHistory(
+  config: AppConfig,
+  since: number,
+  lookups?: Lookups,
+  read: ReadOptions = {},
+): Promise<TestSession[]> {
+  if (isDemoContract(config.contractId)) {
+    const time = demoTime();
+    return [...demoSessions(time), ...demoPastSessions(time)].filter(
+      (s) => (s.heartbeatAt ?? 0) > since,
+    );
+  }
+  const scans = await Promise.all(
+    SESSION_STATUSES.map(async (status) =>
+      scanAtOneHeight(
+        await pagesOf(
+          config,
+          {
+            dataContractId: config.contractId,
+            documentTypeName: 'testSession',
+            where: [
+              ['status', '==', status],
+              ['$updatedAt', '>', since],
+            ],
+            orderBy: [['$updatedAt', 'asc']],
+          },
+          read,
+        ),
+        read,
+      ),
+    ),
+  );
+  return scans
+    .flatMap((scan) => scan.documents)
+    .map(([id, doc]) => normalizeTestSession(id, doc, lookups))
+    .filter((s): s is TestSession => s !== null);
 }
 
 /** Labels of the identities allowed to record runs, keyed by identity id. */
