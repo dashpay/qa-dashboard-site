@@ -19,6 +19,8 @@ const IDLE: QaState = {
   chainNow: undefined,
   admins: new Map(),
   coverage: new Map(),
+  sessionHistory: [],
+  sessionHistoryStatus: 'idle',
   updatedAt: undefined,
   refreshFailed: false,
 };
@@ -30,6 +32,8 @@ export interface UseQaDataResult extends QaState {
   refreshRuns: () => Promise<{ added: number; complete: boolean }>;
   /** Re-fetch one test's runs (in one app, when given) and merge them in. */
   refreshTest: (testId: string, app?: string | null) => Promise<void>;
+  /** Start reading past sessions; they are kept current from then on. */
+  loadSessionHistory: () => void;
   /** True while a manual refresh is in flight. */
   refreshing: boolean;
   /** Resolved owner id → DPNS username (only ids that have a name). */
@@ -143,12 +147,17 @@ export function useQaData(config: AppConfig | null): UseQaDataResult {
     [store],
   );
 
+  const loadSessionHistory = useCallback(() => {
+    void store?.loadSessionHistory();
+  }, [store]);
+
   // Resolve DPNS names for any run or session owners we haven't tried yet.
   useEffect(() => {
     if (!config || !ready) return;
     const ids = new Set<string>();
     for (const r of state.runs) if (r.ownerId) ids.add(r.ownerId);
     for (const s of state.sessions) if (s.ownerId) ids.add(s.ownerId);
+    for (const s of state.sessionHistory) if (s.ownerId) ids.add(s.ownerId);
     const todo = [...ids].filter((id) => !ownerTriedRef.current.has(id));
     if (todo.length === 0) return;
     todo.forEach((id) => ownerTriedRef.current.add(id));
@@ -164,13 +173,14 @@ export function useQaData(config: AppConfig | null): UseQaDataResult {
         // Aborted; a lookup that merely fails leaves that id without a name.
       },
     );
-  }, [config, ready, state.runs, state.sessions]);
+  }, [config, ready, state.runs, state.sessions, state.sessionHistory]);
 
   return {
     ...state,
     reload,
     refreshRuns,
     refreshTest,
+    loadSessionHistory,
     refreshing,
     ownerNames,
     autoRefresh,

@@ -26,6 +26,8 @@ import {
 } from './data/sessions';
 import { runsLoaded } from './data/qaStore';
 import { identityName, truncateMiddle } from './format';
+import { readParam, writeParams } from './url';
+import { Timeline } from './components/Timeline';
 import { ActiveRuns, type ActiveRun } from './components/ActiveRuns';
 import { SummaryCounts } from './components/SummaryCounts';
 import { StatusMatrix } from './components/StatusMatrix';
@@ -49,6 +51,13 @@ function linkedSelection(): Selection | null {
 
 const NO_CLAIMS = new Map<string, never[]>();
 
+type View = 'dashboard' | 'timeline';
+
+/** Deep link: ?view=timeline&range=7d */
+function linkedView(): View {
+  return readParam('view') === 'timeline' ? 'timeline' : 'dashboard';
+}
+
 /** Whether the block shown has grown old, rechecked as time passes. */
 function useChainStale(chainNow: number | undefined): boolean {
   const [stale, setStale] = useState(false);
@@ -68,6 +77,7 @@ export default function App() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [configVersion, setConfigVersion] = useState(0);
   const [selected, setSelected] = useState<Selection | null>(linkedSelection);
+  const [view, setView] = useState<View>(linkedView);
   const [filters, setFilters] = useState<Filters>(() => {
     const linked = linkedSelection()?.app;
     if (linked) return { ...EMPTY_FILTERS, app: linked };
@@ -111,11 +121,24 @@ export default function App() {
     reload,
     refreshRuns,
     refreshTest,
+    loadSessionHistory,
+    sessionHistory,
+    sessionHistoryStatus,
     refreshing,
     ownerNames,
     autoRefresh,
     setAutoRefresh,
   } = useQaData(config);
+
+  const onView = useCallback((next: View) => {
+    setView(next);
+    writeParams({ view: next === 'timeline' ? next : null, range: null });
+  }, []);
+
+  // Past sessions are read only for the timeline, from the first time it is shown.
+  useEffect(() => {
+    if (view === 'timeline') loadSessionHistory();
+  }, [view, loadSessionHistory]);
   // The SDK remembers the nodes it stopped using, so a load that failed because
   // none was left would fail again on the same connection.
   const onRetry = useCallback(() => {
@@ -245,10 +268,24 @@ export default function App() {
     [sessions, chainNow, coverage, runs, cases, identityOf],
   );
 
+  // Past sessions, with the active ones as last read: those are the newer.
+  const allSessions = useMemo(() => {
+    const byId = new Map(sessionHistory.map((s) => [s.documentId, s]));
+    for (const session of sessions) byId.set(session.documentId, session);
+    return [...byId.values()];
+  }, [sessionHistory, sessions]);
+
   const sessionsById = useMemo(
-    () => new Map(sessions.map((s) => [s.documentId, s])),
-    [sessions],
+    () => new Map(allSessions.map((s) => [s.documentId, s])),
+    [allSessions],
   );
+
+  /** Open a test from the timeline: its app becomes the one shown. */
+  const onOpenTestOf = useCallback((app: string, testId: string) => {
+    setFilters((f) => (f.app === app ? f : { ...f, app }));
+    rememberApp(app);
+    setSelected({ testId, app });
+  }, []);
 
   const chainStale = useChainStale(chainNow);
 
@@ -284,7 +321,7 @@ export default function App() {
           )}
         </div>
         <div className="header-actions">
-          {options && options.apps.length > 0 && (
+          {view === 'dashboard' && options && options.apps.length > 0 && (
             <label className="app-scope">
               <span>App</span>
               <select
@@ -317,6 +354,22 @@ export default function App() {
 
       {config !== null && (
         <SettingsPanel config={config} onApply={onApplySettings} startOpen={!configured} />
+      )}
+
+      {configured && ready && (
+        <nav className="view-tabs" aria-label="Screens">
+          {(['dashboard', 'timeline'] as const).map((name) => (
+            <button
+              key={name}
+              type="button"
+              className="view-tab"
+              aria-current={view === name ? 'page' : undefined}
+              onClick={() => onView(name)}
+            >
+              {name === 'dashboard' ? 'Dashboard' : 'Timeline'}
+            </button>
+          ))}
+        </nav>
       )}
 
       {configured && (
@@ -362,7 +415,7 @@ export default function App() {
                 </label>
               </div>
 
-              {liveSessions && (
+              {liveSessions && view === 'dashboard' && (
                 <ActiveRuns
                   runs={activeRuns}
                   now={chainNow}
@@ -371,58 +424,77 @@ export default function App() {
                 />
               )}
 
-              <SummaryCounts summary={summary} currentFamily={release.current} />
-
-              <h2 className="section-title">Status matrix — tier × category</h2>
-              <p className="section-hint">
-                Each cell shows the number of test cases and a breakdown of their{' '}
-                <em>latest</em> result.
-                {release.current && (
-                  <>
-                    {' '}
-                    Green is a pass on {release.current}, the current release;{' '}
-                    <span className="pass-other-text">purple</span> passed only on another one.
-                  </>
-                )}{' '}
-                Click a cell to filter the list below.
-              </p>
-              <StatusMatrix
-                tiers={matrix.tiers}
-                categories={matrix.categories}
-                cells={matrix.cells}
-                currentFamily={release.current}
-                onSelect={onSelectCell}
-                selected={{ tier: filters.tier, category: filters.category }}
-              />
-
-              <h2 className="section-title">Test cases</h2>
-              <FilterBar
-                filters={filters}
-                options={options}
-                currentFamily={release.current}
-                onChange={setFilters}
-                resultCount={filtered.length}
-                totalCount={views.length}
-                onRefresh={onRefreshRuns}
-                refreshing={refreshing}
-                refreshNote={refreshNote}
-              />
-              <div className="list-wrap">
-                <TestList
-                  views={filtered}
-                  selectedKey={selectedKey}
-                  onSelect={(app, testId) => setSelected((cur) => toggleSelection(cur, app, testId))}
-                  onRefreshTest={onRefreshTest}
-                  pendingKeys={pendingKeys}
-                  claims={liveSessions ? claims : NO_CLAIMS}
+              {view === 'timeline' && (
+                <Timeline
+                  runs={runs}
+                  cases={cases}
+                  sessions={allSessions}
+                  apps={options.apps}
+                  sessionsSupported={liveSessions}
+                  sessionsStatus={sessionHistoryStatus}
+                  historyComplete={historyComplete}
+                  chainNow={chainNow}
                   identityOf={identityOf}
+                  onOpenTest={onOpenTestOf}
                 />
-              </div>
+              )}
 
-              <p className="data-footnote muted">
-                Loaded {cases.length} test cases and {runs.length} runs
-                {!historyComplete && <strong className="sync-failed"> · history incomplete</strong>}
-              </p>
+              {view === 'dashboard' && (
+                <>
+                  <SummaryCounts summary={summary} currentFamily={release.current} />
+
+                  <h2 className="section-title">Status matrix — tier × category</h2>
+                  <p className="section-hint">
+                    Each cell shows the number of test cases and a breakdown of their{' '}
+                    <em>latest</em> result.
+                    {release.current && (
+                      <>
+                        {' '}
+                        Green is a pass on {release.current}, the current release;{' '}
+                        <span className="pass-other-text">purple</span> passed only on another one.
+                      </>
+                    )}{' '}
+                    Click a cell to filter the list below.
+                  </p>
+                  <StatusMatrix
+                    tiers={matrix.tiers}
+                    categories={matrix.categories}
+                    cells={matrix.cells}
+                    currentFamily={release.current}
+                    onSelect={onSelectCell}
+                    selected={{ tier: filters.tier, category: filters.category }}
+                  />
+
+                  <h2 className="section-title">Test cases</h2>
+                  <FilterBar
+                    filters={filters}
+                    options={options}
+                    currentFamily={release.current}
+                    onChange={setFilters}
+                    resultCount={filtered.length}
+                    totalCount={views.length}
+                    onRefresh={onRefreshRuns}
+                    refreshing={refreshing}
+                    refreshNote={refreshNote}
+                  />
+                  <div className="list-wrap">
+                    <TestList
+                      views={filtered}
+                      selectedKey={selectedKey}
+                      onSelect={(app, testId) => setSelected((cur) => toggleSelection(cur, app, testId))}
+                      onRefreshTest={onRefreshTest}
+                      pendingKeys={pendingKeys}
+                      claims={liveSessions ? claims : NO_CLAIMS}
+                      identityOf={identityOf}
+                    />
+                  </div>
+
+                  <p className="data-footnote muted">
+                    Loaded {cases.length} test cases and {runs.length} runs
+                    {!historyComplete && <strong className="sync-failed"> · history incomplete</strong>}
+                  </p>
+                </>
+              )}
             </>
           )}
         </main>

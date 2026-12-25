@@ -7,6 +7,14 @@ export const STALE_CHAIN_MS = 10 * 60_000;
 
 export type SessionState = 'live' | 'unknown' | 'expired' | 'completed' | 'abandoned';
 
+export const SESSION_STATE_LABEL: Record<SessionState, string> = {
+  live: 'Live',
+  unknown: 'Lease unknown',
+  expired: 'Expired',
+  completed: 'Completed',
+  abandoned: 'Abandoned',
+};
+
 export interface SessionProgress {
   planned: number;
   done: number;
@@ -103,7 +111,7 @@ export function scopeLabel(session: TestSession): string {
 
 /** Runs that carry this session's id, were signed by its owner, and are no
  *  older than the session: the reference is not checked by the platform. */
-function recordedRuns(session: TestSession, runs: TestRun[]): TestRun[] {
+export function recordedRuns(session: TestSession, runs: TestRun[]): TestRun[] {
   const { documentId, ownerId, startedAt } = session;
   if (startedAt === undefined) return [];
   return runs.filter(

@@ -200,6 +200,9 @@ export const RESULT_LABEL: Record<RunResult, string> = {
   unknown: 'No runs',
 };
 
+/** Name of a result as it was recorded, whatever the release. */
+export const RECORDED_LABEL: Record<RunResult, string> = { ...RESULT_LABEL, unknown: 'Unknown' };
+
 /** Name of a group of results, given the release family under test. */
 export function resultGroupLabel(result: DisplayResult, currentFamily: string | null): string {
   if (result === 'pass-other') return currentFamily ? `Pass, not on ${currentFamily}` : 'Pass, other release';

@@ -6,6 +6,7 @@ import {
   fetchLookups,
   fetchRunsByOwner,
   fetchRunsForTest,
+  fetchSessionHistory,
   fetchSessions,
   fetchTestCases,
   scanTestRuns,
@@ -27,6 +28,8 @@ export function createSource(config: AppConfig, pacer?: Pacer): QaSource {
       fetchRunsForTest(config, testId, lookups, app, read(signal)),
     supportsSessions: (signal) => supportsSessions(config, read(signal)),
     fetchSessions: (lookups, signal) => fetchSessions(config, lookups, read(signal)),
+    fetchSessionHistory: (since, lookups, signal) =>
+      fetchSessionHistory(config, since, lookups, read(signal)),
     fetchAdmins: (signal) => fetchAdmins(config, read(signal)),
   };
 }

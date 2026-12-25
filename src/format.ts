@@ -56,3 +56,22 @@ export function formatElapsed(ms: number): string {
   if (m > 0) return `${m}m ${pad(s)}s`;
   return `${s}s`;
 }
+
+/** A stretch of time in local terms, as short as it can be said. */
+export function formatSpan(start: number, end: number, locale?: string): string {
+  const day = (ms: number) =>
+    new Date(ms).toLocaleDateString(locale, { month: 'short', day: 'numeric' });
+  const time = (ms: number) =>
+    new Date(ms).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+  const midnight = (ms: number) => {
+    const d = new Date(ms);
+    return d.getHours() === 0 && d.getMinutes() === 0;
+  };
+  // Whole days: name the last day rather than the midnight after it.
+  if (midnight(start) && midnight(end)) {
+    const last = day(end - 1);
+    return day(start) === last ? last : `${day(start)} to ${last}`;
+  }
+  if (day(start) === day(end - 1)) return `${day(start)}, ${time(start)} to ${time(end)}`;
+  return `${day(start)}, ${time(start)} to ${day(end)}, ${time(end)}`;
+}

@@ -1,13 +1,12 @@
 import type { TestCaseView } from '../data/compute';
 import { ImplBadge, ResultBadge } from './badges';
-import { Evidence } from './EvidenceLink';
-import { formatTimestamp, truncateMiddle } from '../format';
 import type { Claim } from '../data/sessions';
 import type { TestSession } from '../sdk/types';
 import { CLAIM_LABEL, describeClaim } from './claims';
 import { Elapsed } from './Elapsed';
 import { Description, InlineText } from './Prose';
-import { displayResult, otherRelease, type Release } from '../data/release';
+import { RunItem } from './RunItem';
+import type { Release } from '../data/release';
 
 interface Props {
   view: TestCaseView | null;
@@ -132,51 +131,16 @@ export function RunHistory({
         <p className="muted">No runs recorded for this test.</p>
       ) : (
         <ul className="run-history">
-          {view.history.map((run) => {
-            const session = run.sessionId ? sessions.get(run.sessionId) : undefined;
-            // Only the session's owner can record under it.
-            const agent = session?.ownerId === run.ownerId ? session?.agent : undefined;
-            return (
-              <li key={run.documentId} className="run-item">
-                <div className="run-item-head">
-                  <ResultBadge
-                    result={displayResult(run, release)}
-                    otherRelease={otherRelease(run, release)}
-                  />
-                  <span className="run-when" title={formatTimestamp(run.executedAt)}>
-                    {formatTimestamp(run.executedAt)}
-                  </span>
-                </div>
-                <div className="run-item-meta">
-                  {run.network && <span className="chip">{run.network}</span>}
-                  {run.buildRef && (
-                    <span className="chip mono" title={run.buildRef}>
-                      {truncateMiddle(run.buildRef, 12, 8)}
-                    </span>
-                  )}
-                  {run.app && <span className="chip subtle">{run.app}</span>}
-                  {agent && <span className="chip">agent {agent}</span>}
-                  {run.ownerId && (
-                    <span className="chip subtle" title={run.ownerId}>
-                      by {identityOf(run.ownerId)}
-                    </span>
-                  )}
-                  {run.device && <span className="chip subtle">{run.device}</span>}
-                  <Evidence run={run} />
-                </div>
-                {run.blockerReason && (
-                  <p className="run-notes">
-                    <strong>Blocked:</strong> <InlineText text={run.blockerReason} {...references} />
-                  </p>
-                )}
-                {run.notes && (
-                  <p className="run-notes">
-                    <InlineText text={run.notes} {...references} />
-                  </p>
-                )}
-              </li>
-            );
-          })}
+          {view.history.map((run) => (
+            <RunItem
+              key={run.documentId}
+              run={run}
+              release={release}
+              identityOf={identityOf}
+              sessions={sessions}
+              {...references}
+            />
+          ))}
         </ul>
       )}
     </aside>

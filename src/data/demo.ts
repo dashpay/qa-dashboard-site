@@ -198,34 +198,93 @@ export function demoSessions(now: number): TestSession[] {
   ];
 }
 
+function recorded(
+  documentId: string,
+  sessionId: string | undefined,
+  testId: string,
+  result: TestRun['result'],
+  minutesAgo: number,
+  now: number,
+  buildRef = B2,
+): TestRun {
+  const executedAt = now - minutesAgo * MINUTE;
+  return {
+    documentId,
+    sessionId,
+    testId,
+    result,
+    network: 'testnet',
+    buildRef,
+    app: 'SwiftExampleApp',
+    ownerId: DEMO_OWNER,
+    executedAt,
+    createdAt: executedAt,
+    raw: {},
+  };
+}
+
+/** A repeatable stream of numbers in [0, 1). */
+function sequence(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state * 1_664_525 + 1_013_904_223) % 4_294_967_296;
+    return state / 4_294_967_296;
+  };
+}
+
+/** How long ago each finished demo session started, in days. */
+const PAST_SESSION_DAYS = [0.4, 0.9, 1.7, 2.6, 4.2, 6.1, 9, 13, 19, 27, 41, 62, 96, 141];
+const PAST_AGENTS = ['opus/ios-a', 'codex/ios-b', 'manual-tester'];
+
+/** Finished sessions over the last months and what they recorded, for the
+ *  timeline. The same for every `now`, apart from being placed relative to it. */
+function demoPast(now: number): { sessions: TestSession[]; runs: TestRun[] } {
+  const next = sequence(7);
+  const sessions: TestSession[] = [];
+  const runs: TestRun[] = [];
+  PAST_SESSION_DAYS.forEach((daysAgo, n) => {
+    const id = `demo-session-past-${n + 1}`;
+    const startedMinutesAgo = daysAgo * 24 * 60;
+    const count = 3 + Math.floor(next() * 5);
+    const minutes = count * (4 + Math.floor(next() * 6));
+    const tests = Array.from(
+      { length: count },
+      () => DEMO_CASES[Math.floor(next() * DEMO_CASES.length)].testId,
+    );
+    const abandoned = n % 5 === 3;
+    sessions.push(
+      session(id, PAST_AGENTS[n % PAST_AGENTS.length], startedMinutesAgo, startedMinutesAgo - minutes, now, {
+        status: abandoned ? 'abandoned' : 'completed',
+        buildRef: daysAgo > 30 ? B1 : B2,
+        testIds: [...new Set(tests)],
+        plannedCount: new Set(tests).size,
+        note: abandoned ? 'Stopped early: the simulator lost its network.' : undefined,
+      }),
+    );
+    tests.forEach((testId, i) => {
+      const roll = next();
+      const result = roll < 0.74 ? 'pass' : roll < 0.87 ? 'fail' : roll < 0.95 ? 'blocked' : 'skipped';
+      const minutesAgo = startedMinutesAgo - ((i + 1) * minutes) / (count + 1);
+      runs.push(
+        recorded(`${id}-run-${i + 1}`, id, testId, result, minutesAgo, now, daysAgo > 30 ? B1 : B2),
+      );
+    });
+  });
+  return { sessions, runs };
+}
+
+/** Sessions that have ended, newest first. */
+export function demoPastSessions(now: number): TestSession[] {
+  return demoPast(now).sessions;
+}
+
 /** The fixed demo runs, plus the ones the demo sessions have recorded. */
 export function demoRuns(now: number): TestRun[] {
-  const recorded = (
-    documentId: string,
-    sessionId: string,
-    testId: string,
-    result: TestRun['result'],
-    minutesAgo: number,
-  ): TestRun => {
-    const executedAt = now - minutesAgo * MINUTE;
-    return {
-      documentId,
-      sessionId,
-      testId,
-      result,
-      network: 'testnet',
-      buildRef: B2,
-      app: 'SwiftExampleApp',
-      ownerId: DEMO_OWNER,
-      executedAt,
-      createdAt: executedAt,
-      raw: {},
-    };
-  };
   return [
     ...DEMO_RUNS,
-    recorded('demo-session-run-1', 'demo-session-live', 'ID-01', 'pass', 8),
-    recorded('demo-session-run-2', 'demo-session-claim', 'CORE-10', 'pass', 18),
-    recorded('demo-session-run-3', 'demo-session-claim', 'DPNS-05', 'fail', 9),
+    recorded('demo-session-run-1', 'demo-session-live', 'ID-01', 'pass', 8, now),
+    recorded('demo-session-run-2', 'demo-session-claim', 'CORE-10', 'pass', 18, now),
+    recorded('demo-session-run-3', 'demo-session-claim', 'DPNS-05', 'fail', 9, now),
+    ...demoPast(now).runs,
   ];
 }
