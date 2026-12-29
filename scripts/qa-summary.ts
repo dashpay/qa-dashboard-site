@@ -30,9 +30,16 @@ const listTags = async () => {
   return stdout;
 };
 
+/** `public/config.json` over the build's environment, as on the page. */
 async function siteConfig(): Promise<AppConfig> {
-  const file = await readFile(new URL('../public/config.json', import.meta.url), 'utf8');
-  return { ...envDefaults(), ...parseRuntimeConfig(JSON.parse(file)) };
+  let runtime: Partial<AppConfig> = {};
+  try {
+    const file = await readFile(new URL('../public/config.json', import.meta.url), 'utf8');
+    runtime = parseRuntimeConfig(JSON.parse(file));
+  } catch {
+    // A missing or invalid file sets nothing.
+  }
+  return { ...envDefaults(), ...runtime };
 }
 
 async function publishedSummary(url: string, config: AppConfig): Promise<QaSummary> {

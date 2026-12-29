@@ -9,7 +9,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "qa-summary": "vite-node --script scripts/qa-summary.ts",
+    "qa-summary": "vite-node --mode production scripts/qa-summary.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc -b --noEmit"
