@@ -32,7 +32,7 @@ function asNetwork(value: unknown, fallback: Network): Network {
     : fallback;
 }
 
-function envDefaults(): AppConfig {
+export function envDefaults(): AppConfig {
   const env = import.meta.env;
   return {
     network: asNetwork(env.VITE_NETWORK, 'testnet'),
@@ -43,6 +43,21 @@ function envDefaults(): AppConfig {
   };
 }
 
+/** The settings a public/config.json sets. */
+export function parseRuntimeConfig(json: Record<string, unknown>): Partial<AppConfig> {
+  const out: Partial<AppConfig> = {};
+  if (typeof json.network === 'string') out.network = asNetwork(json.network, 'testnet');
+  if (typeof json.contractId === 'string') out.contractId = json.contractId.trim();
+  if (typeof json.devnetName === 'string') out.devnetName = json.devnetName.trim();
+  if (typeof json.testCaseDocumentType === 'string') {
+    out.testCaseDocumentType = json.testCaseDocumentType.trim();
+  }
+  if (typeof json.testRunDocumentType === 'string') {
+    out.testRunDocumentType = json.testRunDocumentType.trim();
+  }
+  return out;
+}
+
 /** Fetch public/config.json (relative to the deploy base). Missing/invalid is fine. */
 async function fetchRuntimeConfig(): Promise<Partial<AppConfig>> {
   try {
@@ -50,18 +65,7 @@ async function fetchRuntimeConfig(): Promise<Partial<AppConfig>> {
       cache: 'no-store',
     });
     if (!res.ok) return {};
-    const json = (await res.json()) as Record<string, unknown>;
-    const out: Partial<AppConfig> = {};
-    if (typeof json.network === 'string') out.network = asNetwork(json.network, 'testnet');
-    if (typeof json.contractId === 'string') out.contractId = json.contractId.trim();
-    if (typeof json.devnetName === 'string') out.devnetName = json.devnetName.trim();
-    if (typeof json.testCaseDocumentType === 'string') {
-      out.testCaseDocumentType = json.testCaseDocumentType.trim();
-    }
-    if (typeof json.testRunDocumentType === 'string') {
-      out.testRunDocumentType = json.testRunDocumentType.trim();
-    }
-    return out;
+    return parseRuntimeConfig((await res.json()) as Record<string, unknown>);
   } catch {
     return {};
   }

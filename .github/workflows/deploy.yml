@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Refreshes qa-summary.json. Off the hour, where GitHub delays fewer runs.
+  schedule:
+    - cron: '17 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -12,14 +15,18 @@ permissions:
   pages: write
   id-token: write
 
-# Allow one concurrent deployment; cancel in-progress runs on the same ref.
+# One run at a time per ref. Only PR runs are cancelled: a job can wait for a
+# runner longer than the schedule's period, so cancelling a deploy for the next
+# one could keep every deploy from finishing.
 concurrency:
   group: pages-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      summary: ${{ steps.summary.outcome }}
     steps:
       - uses: actions/checkout@v4
 
@@ -45,6 +52,30 @@ jobs:
           VITE_NETWORK: ${{ vars.NETWORK }}
         run: npm run build
 
+      # A read of testnet must not stop a site deploy, so this step may fail.
+      # On PRs it only shows that the generator still works.
+      - name: Generate qa-summary.json
+        id: summary
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          VITE_CONTRACT_ID: ${{ vars.CONTRACT_ID }}
+          VITE_NETWORK: ${{ vars.NETWORK }}
+        run: npm run qa-summary -- dist/qa-summary.json
+
+      # A deploy replaces the whole site, so put the published file back. Only a
+      # push goes on without one: a refresh that has neither deploys nothing.
+      - name: Keep the published qa-summary.json
+        if: steps.summary.outcome == 'failure' && github.event_name != 'pull_request'
+        continue-on-error: ${{ github.event_name == 'push' }}
+        timeout-minutes: 2
+        env:
+          VITE_CONTRACT_ID: ${{ vars.CONTRACT_ID }}
+          VITE_NETWORK: ${{ vars.NETWORK }}
+        run: >-
+          npm run qa-summary -- dist/qa-summary.json
+          https://dashpay.github.io/qa-dashboard-site/qa-summary.json
+
       - name: Upload Pages artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
@@ -63,3 +94,10 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+      - name: Report a summary that was not refreshed
+        if: needs.build.outputs.summary == 'failure'
+        run: |
+          echo "::warning::qa-summary.json was not refreshed; see the build job."
+          # The site is deployed. A refresh run still has to show as failed.
+          [ "$GITHUB_EVENT_NAME" = push ]
