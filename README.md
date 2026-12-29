@@ -197,24 +197,32 @@ run the Evo SDK:
 | `release` | The current release family, such as `5.2`. |
 | `newest_prerelease` | `{ tag, commit }` of the family's newest `dev`, `alpha`, `beta` or `rc` tag in dashpay/platform, or `null`. |
 | `family_latest` | Each test's newest run on the release family. |
-| `newest_prerelease_only` | Each test's newest run on that prerelease's commit or tag; all zero when `newest_prerelease` is `null`. |
+| `newest_prerelease_only` | Each test's newest run on that prerelease's commit or tag. |
 
 Each of the last two holds `totals` and `by_app`, keyed by the app's integer
 code. A count is `{ cases, recorded, pass, fail, blocked, skipped }`, where
-`recorded` is the sum of the four results. No text read from the chain is
+`recorded` is the sum of the four results. `cases` counts the tests in the
+catalog, whether they have a run or not. No text read from the chain is
 included.
 
 The results follow the rules of the page: the same code reduces the runs
 ([`compute.ts`](src/data/compute.ts)) and tells the release of a build
 ([`release.ts`](src/data/release.ts)). So `family_latest` passes are the page's
-green passes. The tag of a new prerelease appears before anybody has tested it,
-and `newest_prerelease_only` is zero until then.
+green passes. The tag of a new prerelease appears before anybody has tested it.
+Until then, and when `newest_prerelease` is `null`, every count in
+`newest_prerelease_only` but `cases` is zero.
 
 **Check `generated_at` before using the file.** It is refreshed hourly, but
 GitHub can delay or skip scheduled runs, and turns schedules off in a repository
-without activity for 60 days. When testnet or GitHub cannot be read, the
-previous file stays published and the workflow run fails (a push deploy only
-warns).
+without activity for 60 days.
+
+When testnet or GitHub cannot be read:
+
+- A scheduled or manual run fails, and the previous file stays published.
+- A push still deploys the site, with a warning. It keeps the previous file only
+  if that can be fetched from the live site and is a valid summary of the same
+  contract. Otherwise it deploys without the file, which is missing until a
+  later run succeeds.
 
 To write it locally: `npm run qa-summary -- qa-summary.json`. To refresh the
 published one now, run the **Build & Deploy** workflow from `main`.
