@@ -183,6 +183,42 @@ gets a new protocol version, add it to `FAMILY_OF_PROTOCOL` there.** Builds that
 are no commit fall back to the version they start with (`v5.2.0-dev.1`); one
 that tells nothing shows as `release unknown`.
 
+## qa-summary.json
+
+The site publishes its headline counts as a static file, for tools that do not
+run the Evo SDK:
+<https://dashpay.github.io/qa-dashboard-site/qa-summary.json>
+
+| Field | Meaning |
+|---|---|
+| `schema_version` | `1`. |
+| `generated_at` | When the reads started, UTC. |
+| `network`, `contract_id` | The contract read, from `public/config.json`. |
+| `release` | The current release family, such as `5.2`. |
+| `newest_prerelease` | `{ tag, commit }` of the family's newest `dev`, `alpha`, `beta` or `rc` tag in dashpay/platform, or `null`. |
+| `family_latest` | Each test's newest run on the release family. |
+| `newest_prerelease_only` | Each test's newest run on that prerelease's commit or tag; all zero when `newest_prerelease` is `null`. |
+
+Each of the last two holds `totals` and `by_app`, keyed by the app's integer
+code. A count is `{ cases, recorded, pass, fail, blocked, skipped }`, where
+`recorded` is the sum of the four results. No text read from the chain is
+included.
+
+The results follow the rules of the page: the same code reduces the runs
+([`compute.ts`](src/data/compute.ts)) and tells the release of a build
+([`release.ts`](src/data/release.ts)). So `family_latest` passes are the page's
+green passes. The tag of a new prerelease appears before anybody has tested it,
+and `newest_prerelease_only` is zero until then.
+
+**Check `generated_at` before using the file.** It is refreshed hourly, but
+GitHub can delay or skip scheduled runs, and turns schedules off in a repository
+without activity for 60 days. When testnet or GitHub cannot be read, the
+previous file stays published and the workflow run fails (a push deploy only
+warns).
+
+To write it locally: `npm run qa-summary -- qa-summary.json`. To refresh the
+published one now, run the **Build & Deploy** workflow from `main`.
+
 ## Scripts
 
 ```bash
@@ -191,12 +227,14 @@ npm run build      # typecheck + production build to dist/
 npm run preview    # serve the production build locally
 npm test           # unit tests (vitest) — normalise, aggregation, sessions, refresh
 npm run typecheck  # tsc, no emit
+npm run qa-summary -- <file>   # write qa-summary.json from the live contract
 ```
 
 ## Deployment (GitHub Pages)
 
 [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) runs on push to
-`main`: it typechecks, tests, builds, and publishes `dist/` to GitHub Pages.
+`main`, hourly and on demand: it typechecks, tests, builds, writes
+[`qa-summary.json`](#qa-summaryjson), and publishes `dist/` to GitHub Pages.
 
 The production build uses base path `/qa-dashboard-site/` (the repo name) to
 match `https://<org>.github.io/qa-dashboard-site/`. For a custom domain or
@@ -222,6 +260,7 @@ src/
     types.ts             # domain model + enums + ordering
   data/
     compute.ts           # latest-per-test, matrix, summary, filters (pure)
+    qaSummary.ts         # the published qa-summary.json
     sessions.ts          # scope, lease, progress and claims (pure)
     qaStore.ts           # loaded data and how it is kept current
     poller.ts            # visibility-aware polling with backoff
