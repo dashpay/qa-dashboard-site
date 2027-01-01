@@ -430,6 +430,7 @@ export default function App() {
                   cases={cases}
                   sessions={allSessions}
                   apps={options.apps}
+                  release={release}
                   sessionsSupported={liveSessions}
                   sessionsStatus={sessionHistoryStatus}
                   historyComplete={historyComplete}

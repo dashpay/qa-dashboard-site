@@ -15,6 +15,8 @@ interface Props {
   identityOf: (ownerId: string) => string;
   /** Loaded sessions by document id, to name the agent behind a run. */
   sessions: Map<string, TestSession>;
+  /** What to call the result, when not by its plain name. */
+  label?: string;
   /** Shown before the result, to say which test the run is of. */
   heading?: ReactNode;
   /** Titles of tests by id, and what opens one, for references in the notes. */
@@ -24,7 +26,7 @@ interface Props {
 }
 
 /** One recorded result with everything stored about it. */
-export function RunItem({ run, release, identityOf, sessions, heading, ...references }: Props) {
+export function RunItem({ run, release, identityOf, sessions, label, heading, ...references }: Props) {
   const session = run.sessionId ? sessions.get(run.sessionId) : undefined;
   // Only the session's owner can record under it.
   const agent = session?.ownerId === run.ownerId ? session?.agent : undefined;
@@ -39,6 +41,7 @@ export function RunItem({ run, release, identityOf, sessions, heading, ...refere
         <ResultBadge
           result={displayResult(run, release)}
           otherRelease={otherRelease(run, release)}
+          label={label}
         />
         <span className="run-when" title={formatTimestamp(run.executedAt)}>
           {formatTimestamp(run.executedAt)}
