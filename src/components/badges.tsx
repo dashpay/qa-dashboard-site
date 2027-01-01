@@ -4,12 +4,13 @@ import { IMPL_STATUS_LABEL, RESULT_LABEL } from '../sdk/types';
 export function ResultBadge({
   result,
   otherRelease,
+  label = RESULT_LABEL[result === 'pass-other' ? 'pass' : result],
 }: {
   result: DisplayResult;
   /** Release of the run, when it is not the one under test. */
   otherRelease?: string;
+  label?: string;
 }) {
-  const label = RESULT_LABEL[result === 'pass-other' ? 'pass' : result];
   const text = otherRelease ? `${label} (${otherRelease})` : label;
   return (
     <span className={`badge result result-${result}`} title={text}>

@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Bin, SessionSpan } from '../data/timeline';
-import { STACK, emptyCounts } from '../data/timeline';
+import {
+  emptyCounts,
+  STACK,
+  TIMELINE_LABEL,
+  timelineResult,
+  type TimelineResult,
+} from '../data/timeline';
 import {
   compareLatest,
   recordedRuns,
@@ -10,13 +16,7 @@ import {
   sessionProgress,
 } from '../data/sessions';
 import { NO_RELEASE } from '../data/release';
-import {
-  RECORDED_LABEL,
-  type RunResult,
-  type TestCase,
-  type TestRun,
-  type TestSession,
-} from '../sdk/types';
+import type { TestCase, TestRun, TestSession } from '../sdk/types';
 import { formatElapsed, formatSpan, formatTimestamp, truncateMiddle } from '../format';
 import { RunItem } from './RunItem';
 import { InlineText } from './Prose';
@@ -28,6 +28,8 @@ interface Props {
   bin: { app: string; bin: Bin } | null;
   span: SessionSpan | null;
   runs: TestRun[];
+  /** Document ids of the passes of a test that was already green. */
+  repeats: ReadonlySet<string>;
   cases: TestCase[];
   sessions: TestSession[];
   identityOf: (ownerId: string) => string;
@@ -152,6 +154,7 @@ interface PanelProps {
   results: TestRun[];
   sessionsById: Map<string, TestSession>;
   titles: Map<string, Map<string, string>>;
+  repeats: ReadonlySet<string>;
   identityOf: (ownerId: string) => string;
   onOpenTest: (app: string, testId: string) => void;
   onClose: () => void;
@@ -164,23 +167,24 @@ function Panel({
   results,
   sessionsById,
   titles,
+  repeats,
   identityOf,
   onOpenTest,
   onClose,
   children,
 }: PanelProps) {
-  const [only, setOnly] = useState<RunResult | null>(null);
+  const [only, setOnly] = useState<TimelineResult | null>(null);
   const [shown, setShown] = useState(PAGE);
   useEffect(() => setShown(PAGE), [only]);
 
   const counts = useMemo(() => {
     const out = emptyCounts();
-    for (const run of results) out[run.result] += 1;
+    for (const run of results) out[timelineResult(run, repeats)] += 1;
     return out;
-  }, [results]);
+  }, [results, repeats]);
   // A result kind that a refresh emptied no longer filters anything.
   const filter = only && counts[only] > 0 ? only : null;
-  const matching = filter ? results.filter((r) => r.result === filter) : results;
+  const matching = filter ? results.filter((r) => timelineResult(r, repeats) === filter) : results;
 
   return (
     <section className="tl-detail" aria-label={`${title}, ${subtitle}`}>
@@ -214,7 +218,7 @@ function Panel({
             onClick={() => setOnly(filter === r ? null : r)}
           >
             <span className={`tl-key tl-seg-${r}`} />
-            {RECORDED_LABEL[r]} {counts[r].toLocaleString()}
+            {TIMELINE_LABEL[r]} {counts[r].toLocaleString()}
           </button>
         ))}
       </div>
@@ -231,6 +235,7 @@ function Panel({
               <RunItem
                 key={run.documentId}
                 run={run}
+                label={TIMELINE_LABEL[timelineResult(run, repeats)]}
                 // Results as they were recorded, whatever release is under test now.
                 release={NO_RELEASE}
                 identityOf={identityOf}

@@ -11,6 +11,7 @@
 
   --pass: #1f9d57;
   --pass-bg: #e6f6ec;
+  --pass-again: #7fdca6;
   --pass-other: #7a52c7;
   --pass-other-bg: #efe9fb;
   --fail: #d83a3a;
@@ -1322,6 +1323,7 @@ button {
 }
 
 .tl-seg-pass { background: var(--pass); }
+.tl-seg-pass-again { background: var(--pass-again); }
 .tl-seg-fail { background: var(--fail); }
 .tl-seg-blocked { background: var(--blocked); }
 .tl-seg-skipped { background: var(--skipped); }

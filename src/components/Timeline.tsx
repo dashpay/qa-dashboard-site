@@ -5,8 +5,10 @@ import {
   position,
   RANGES,
   rangeOf,
+  repeatPasses,
   segmentHeights,
   STACK,
+  TIMELINE_LABEL,
   timelineTicks,
   timelineWindow,
   type Bin,
@@ -16,7 +18,8 @@ import {
   type SessionSpan,
 } from '../data/timeline';
 import { SESSION_STATE_LABEL, type SessionState } from '../data/sessions';
-import { RECORDED_LABEL, type TestCase, type TestRun, type TestSession } from '../sdk/types';
+import type { Release } from '../data/release';
+import type { TestCase, TestRun, TestSession } from '../sdk/types';
 import { formatSpan } from '../format';
 import { readParam, writeParams } from '../url';
 import { TimelineDetail } from './TimelineDetail';
@@ -52,6 +55,8 @@ interface Props {
   sessions: TestSession[];
   /** Apps in the order their lanes are shown. */
   apps: string[];
+  /** Tells the release family of a run's build. */
+  release: Release;
   /** Whether the contract has sessions at all. */
   sessionsSupported: boolean;
   sessionsStatus: 'idle' | 'loading' | 'ready' | 'error';
@@ -84,7 +89,7 @@ const plural = (n: number, word: string) => `${n.toLocaleString()} ${word}${n ==
 
 function countsText(counts: ResultCounts): string {
   return STACK.filter((r) => counts[r] > 0)
-    .map((r) => `${counts[r]} ${RECORDED_LABEL[r].toLowerCase()}`)
+    .map((r) => `${counts[r]} ${TIMELINE_LABEL[r].toLowerCase()}`)
     .join(', ');
 }
 
@@ -95,6 +100,7 @@ export function Timeline({
   cases,
   sessions,
   apps,
+  release,
   sessionsSupported,
   sessionsStatus,
   historyComplete,
@@ -120,9 +126,10 @@ export function Timeline({
     () => timelineWindow(range, now, -new Date(now).getTimezoneOffset() * 60_000),
     [range, now],
   );
+  const repeats = useMemo(() => repeatPasses(runs, release), [runs, release]);
   const timeline = useMemo(
-    () => buildTimeline(runs, sessions, window_, apps, now, chainNow),
-    [runs, sessions, window_, apps, now, chainNow],
+    () => buildTimeline(runs, sessions, window_, apps, now, chainNow, repeats),
+    [runs, sessions, window_, apps, now, chainNow, repeats],
   );
   const ticks = useMemo(() => timelineTicks(window_), [window_]);
 
@@ -185,7 +192,8 @@ export function Timeline({
       <p className="section-hint">
         Every result recorded in the period, for all apps. Each bar is {range.binLabel} of results
         {sessionsSupported && <>; the thin lines above the bars are test sessions</>}. Click a bar
-        {sessionsSupported && <> or a session</>} for what it holds.
+        {sessionsSupported && <> or a session</>} for what it holds. A light green pass is of a test
+        that was already green on that release.
       </p>
 
       <div className="tl-controls">
@@ -221,7 +229,7 @@ export function Timeline({
         {STACK.filter((r) => r !== 'unknown' || totals.unknown > 0).map((r) => (
           <li key={r}>
             <span className={`tl-key tl-seg-${r}`} />
-            {RECORDED_LABEL[r]} <span className="muted">{totals[r].toLocaleString()}</span>
+            {TIMELINE_LABEL[r]} <span className="muted">{totals[r].toLocaleString()}</span>
           </li>
         ))}
         {sessionsSupported && (
@@ -291,7 +299,7 @@ export function Timeline({
                 {STACK.filter((r) => hover.counts![r] > 0).map((r) => (
                   <span key={r}>
                     <span className={`tl-key-line tl-seg-${r}`} />
-                    <strong>{hover.counts![r]}</strong> {RECORDED_LABEL[r].toLowerCase()}
+                    <strong>{hover.counts![r]}</strong> {TIMELINE_LABEL[r].toLowerCase()}
                   </span>
                 ))}
               </span>
@@ -315,6 +323,7 @@ export function Timeline({
         bin={openBin}
         span={selectedSpan ?? null}
         runs={runs}
+        repeats={repeats}
         cases={cases}
         sessions={sessions}
         identityOf={identityOf}

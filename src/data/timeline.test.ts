@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TestRun, TestSession } from '../sdk/types';
+import { createRelease, NO_RELEASE } from './release';
 import {
   buildTimeline,
   DEFAULT_RANGE,
@@ -7,6 +8,7 @@ import {
   position,
   RANGES,
   rangeOf,
+  repeatPasses,
   segmentHeights,
   timelineTicks,
   timelineWindow,
@@ -54,7 +56,7 @@ const session = (
 
 const day = timelineWindow(rangeOf('1d'), NOON, OFFSET);
 const build = (runs: TestRun[], sessions: TestSession[] = [], apps = ['AppX']) =>
-  buildTimeline(runs, sessions, day, apps, NOON, NOON);
+  buildTimeline(runs, sessions, day, apps, NOON, NOON, repeatPasses(runs, NO_RELEASE));
 
 describe('ranges', () => {
   it('offers the five periods, longest first', () => {
@@ -95,6 +97,52 @@ describe('timelineWindow', () => {
   });
 });
 
+describe('repeatPasses', () => {
+  const release = createRelease([], new Map(), null);
+  const repeats = (runs: TestRun[]) => {
+    const ids = repeatPasses(runs, release);
+    return runs.map((r) => ids.has(r.documentId));
+  };
+
+  it('marks a pass whose previous result was a pass, in any input order', () => {
+    const runs = [run(NOON), run(NOON - HOUR), run(NOON - 2 * HOUR)];
+    expect(repeats(runs)).toEqual([true, true, false]);
+  });
+
+  it('does not mark a pass that follows another kind of result', () => {
+    const runs = [
+      run(NOON - 3 * HOUR),
+      run(NOON - 2 * HOUR, { result: 'fail' }),
+      run(NOON - HOUR),
+      run(NOON),
+    ];
+    expect(repeats(runs)).toEqual([false, false, false, true]);
+  });
+
+  it('never marks a result that is not a pass', () => {
+    expect(repeats([run(NOON - HOUR), run(NOON, { result: 'blocked' })])).toEqual([false, false]);
+  });
+
+  it('keeps tests apart, also when two apps share an id', () => {
+    const runs = [
+      run(NOON - 2 * HOUR),
+      run(NOON - HOUR, { testId: 'A-2' }),
+      run(NOON, { app: 'AppY' }),
+    ];
+    expect(repeats(runs)).toEqual([false, false, false]);
+  });
+
+  it('compares a pass only with results on the same release family', () => {
+    const runs = [
+      run(NOON - 4 * HOUR, { buildRef: '5.1.0' }),
+      run(NOON - 3 * HOUR, { buildRef: '5.2.0-dev.1' }),
+      run(NOON - 2 * HOUR, { buildRef: '5.1.1', result: 'fail' }),
+      run(NOON - HOUR, { buildRef: '5.2.0-dev.2' }),
+    ];
+    expect(repeats(runs)).toEqual([false, false, false, true]);
+  });
+});
+
 describe('buildTimeline', () => {
   it('puts each result in the step of its time, newest first', () => {
     const early = run(NOON - 3 * HOUR);
@@ -108,10 +156,15 @@ describe('buildTimeline', () => {
       [later.documentId, first.documentId, early.documentId],
       [next.documentId],
     ]);
-    expect(lanes[0].bins[0].counts).toMatchObject({ pass: 2, fail: 1 });
-    expect(lanes[0].counts).toMatchObject({ pass: 3, fail: 1 });
+    expect(lanes[0].bins[0].counts).toMatchObject({ pass: 2, 'pass-again': 0, fail: 1 });
+    expect(lanes[0].counts).toMatchObject({ pass: 2, 'pass-again': 1, fail: 1 });
     expect(lanes[0].bins[0].start).toBe(NOON - 3 * HOUR);
     expect(lanes[0].bins[0].end).toBe(NOON - 3 * HOUR + 15 * MIN);
+  });
+
+  it('counts a pass as a repeat of one from before the window', () => {
+    const { lanes } = build([run(day.start - DAY), run(NOON - HOUR)]);
+    expect(lanes[0].counts).toMatchObject({ pass: 0, 'pass-again': 1 });
   });
 
   it('takes the first instant of the window and leaves out its end', () => {

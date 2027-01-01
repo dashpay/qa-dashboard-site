@@ -1,7 +1,9 @@
 // The results recorded over a period, in equal steps of time per app, with the
 // sessions that ran beside them. Pure: the component only draws what this says.
 
-import type { RunResult, TestRun, TestSession } from '../sdk/types';
+import { RECORDED_LABEL, type RunResult, type TestRun, type TestSession } from '../sdk/types';
+import { groupRunsByTest } from './compute';
+import type { Release } from './release';
 import { compareLatest, sessionState, type SessionState } from './sessions';
 
 const MINUTE = 60_000;
@@ -38,13 +40,53 @@ export function rangeOf(id: string | null | undefined): Range {
   return RANGES.find((r) => r.id === id) ?? RANGES.find((r) => r.id === DEFAULT_RANGE)!;
 }
 
-/** Results from the baseline up: a failure sits where it cannot be missed. */
-export const STACK: readonly RunResult[] = ['fail', 'blocked', 'skipped', 'unknown', 'pass'];
+/** A result as the timeline counts it: `pass-again` is a pass of a test that
+ *  was already green. */
+export type TimelineResult = RunResult | 'pass-again';
 
-export type ResultCounts = Record<RunResult, number>;
+/** Results from the baseline up: a failure sits where it cannot be missed, and
+ *  a pass that changed nothing sits on top. */
+export const STACK: readonly TimelineResult[] = [
+  'fail',
+  'blocked',
+  'skipped',
+  'unknown',
+  'pass',
+  'pass-again',
+];
+
+export const TIMELINE_LABEL: Record<TimelineResult, string> = {
+  ...RECORDED_LABEL,
+  pass: 'New pass',
+  'pass-again': 'Pass again',
+};
+
+export type ResultCounts = Record<TimelineResult, number>;
 
 export function emptyCounts(): ResultCounts {
-  return { pass: 0, fail: 0, blocked: 0, skipped: 0, unknown: 0 };
+  return { pass: 0, 'pass-again': 0, fail: 0, blocked: 0, skipped: 0, unknown: 0 };
+}
+
+/**
+ * Document ids of the passes whose test was already green: its previous result
+ * on the same release family was a pass too. A pass on another family is not
+ * green for this one, so the first pass on a new family is not among them.
+ */
+export function repeatPasses(runs: TestRun[], release: Release): Set<string> {
+  const repeats = new Set<string>();
+  for (const history of groupRunsByTest(runs).values()) {
+    const previous = new Map<string | null, RunResult>();
+    for (const run of history.reverse()) {
+      const family = release.familyOf(run.buildRef);
+      if (run.result === 'pass' && previous.get(family) === 'pass') repeats.add(run.documentId);
+      previous.set(family, run.result);
+    }
+  }
+  return repeats;
+}
+
+export function timelineResult(run: TestRun, repeats: ReadonlySet<string>): TimelineResult {
+  return repeats.has(run.documentId) ? 'pass-again' : run.result;
 }
 
 export interface TimelineWindow {
@@ -133,7 +175,8 @@ function packSpans(spans: SessionSpan[], pad: number): number {
  * period changes, then any other app a result or session names.
  *
  * `now` is device time, where the window ends. `chainNow` is block time, which
- * leases are judged by.
+ * leases are judged by. `repeats` comes from `repeatPasses` over every run, not
+ * only those in the window.
  */
 export function buildTimeline(
   runs: TestRun[],
@@ -142,6 +185,7 @@ export function buildTimeline(
   apps: string[],
   now: number,
   chainNow: number | undefined,
+  repeats: ReadonlySet<string>,
 ): Timeline {
   const { start, end, range } = window;
   const lanes = new Map<string, Lane>();
@@ -177,8 +221,9 @@ export function buildTimeline(
       laneBins.set(index, bin);
     }
     bin.runs.push(run);
-    bin.counts[run.result] += 1;
-    lane.counts[run.result] += 1;
+    const result = timelineResult(run, repeats);
+    bin.counts[result] += 1;
+    lane.counts[result] += 1;
     lane.total += 1;
     total += 1;
   }

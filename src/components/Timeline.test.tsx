@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TestRun, TestSession } from '../sdk/types';
 import { Timeline } from './Timeline';
 import { TimelineDetail } from './TimelineDetail';
-import { buildTimeline, rangeOf, timelineWindow } from '../data/timeline';
+import { NO_RELEASE } from '../data/release';
+import { buildTimeline, rangeOf, repeatPasses, timelineWindow } from '../data/timeline';
 
 const HOUR = 3_600_000;
 const NOON = new Date(2026, 11, 24, 12, 0, 0).getTime();
@@ -71,6 +72,7 @@ const render = (props: Partial<Parameters<typeof Timeline>[0]> = {}) =>
     <Timeline
       {...shared}
       apps={['AppX', 'AppY']}
+      release={NO_RELEASE}
       sessionsSupported
       sessionsStatus="ready"
       historyComplete
@@ -110,11 +112,18 @@ describe('Timeline', () => {
     expect(html.match(/class="tl-lane-label"/g)).toHaveLength(2);
     expect(html.match(/class="tl-bin"/g)).toHaveLength(2);
     // Both results of the session fall in one two-hour step.
-    expect(html).toMatch(/aria-label="AppX · [^"]*: 2 results, 1 fail, 1 pass"/);
+    expect(html).toMatch(/aria-label="AppX · [^"]*: 2 results, 1 fail, 1 new pass"/);
     expect(html).toMatch(/aria-label="AppY · [^"]*: 1 result, 1 blocked"/);
     expect(html).toMatch(
       /class="tl-span tl-span-done"[^>]*aria-label="opus\/ios-a, Completed session/,
     );
+  });
+
+  it('draws a pass of a test that was already green in its own colour', () => {
+    const html = render({ runs: [run('p1', NOON - 150 * 60_000), run('p2', NOON - 140 * 60_000)] });
+    expect(html).toMatch(/aria-label="AppX · [^"]*: 2 results, 1 new pass, 1 pass again"/);
+    expect(html).toContain('class="tl-seg tl-seg-pass"');
+    expect(html).toContain('class="tl-seg tl-seg-pass-again"');
   });
 
   it('draws no session row or legend on a contract without sessions', () => {
@@ -143,10 +152,11 @@ describe('Timeline', () => {
 
 describe('TimelineDetail', () => {
   const window = timelineWindow(rangeOf('7d'), NOON, 0);
-  const timeline = buildTimeline(runs, [session], window, ['AppX', 'AppY'], NOON, NOON);
+  const repeats = repeatPasses(runs, NO_RELEASE);
+  const timeline = buildTimeline(runs, [session], window, ['AppX', 'AppY'], NOON, NOON, repeats);
   const detail = (props: Partial<Parameters<typeof TimelineDetail>[0]>) =>
     renderToStaticMarkup(
-      <TimelineDetail bin={null} span={null} {...shared} onClose={() => {}} {...props} />,
+      <TimelineDetail bin={null} span={null} {...shared} repeats={repeats} onClose={() => {}} {...props} />,
     );
 
   it('shows nothing until something is picked', () => {
@@ -161,6 +171,16 @@ describe('TimelineDetail', () => {
     expect(html.indexOf('Timed out.')).toBeLessThan(html.lastIndexOf('First test'));
     expect(html).toContain('class="test-ref"');
     expect(html).toContain('agent opus/ios-a');
+  });
+
+  it('names a pass of a test that was already green', () => {
+    const passes = [run('p1', NOON - 150 * 60_000), run('p2', NOON - 140 * 60_000)];
+    const again = repeatPasses(passes, NO_RELEASE);
+    const { lanes } = buildTimeline(passes, [], window, ['AppX'], NOON, NOON, again);
+    const html = detail({ bin: { app: 'AppX', bin: lanes[0].bins[0] }, repeats: again });
+    expect(html).toContain('New pass 1');
+    expect(html).toContain('Pass again 1');
+    expect(html).toContain('title="Pass again"');
   });
 
   it('shows a test outside the catalog without a link', () => {
