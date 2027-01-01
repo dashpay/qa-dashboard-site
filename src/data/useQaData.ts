@@ -2,9 +2,12 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import type { AppConfig } from '../config';
 import { isConfigured } from '../config';
 import { resolveOwnerNames } from '../sdk/documents';
-import { createPoller, type Poller } from './poller';
+import { openQaEvents } from '../sdk/events';
+import { isDemoContract } from './demo';
 import { createQaStore, type QaState, type QaStore } from './qaStore';
+import { createRefresher, type Refresher } from './refresher';
 import { createSource } from './source';
+import type { StreamState } from './stream';
 
 const AUTO_REFRESH_LS_KEY = 'qa-dashboard.autoRefresh';
 
@@ -40,6 +43,8 @@ export interface UseQaDataResult extends QaState {
   ownerNames: Map<string, string>;
   autoRefresh: boolean;
   setAutoRefresh: (on: boolean) => void;
+  /** The event stream; null when there is none to follow (the demo). */
+  stream: StreamState | null;
 }
 
 function storedAutoRefresh(): boolean {
@@ -60,7 +65,8 @@ export function useQaData(config: AppConfig | null): UseQaDataResult {
   const [refreshing, setRefreshing] = useState(false);
   const [ownerNames, setOwnerNames] = useState<Map<string, string>>(new Map());
   const [autoRefresh, setAutoRefreshState] = useState(storedAutoRefresh);
-  const pollerRef = useRef<Poller | null>(null);
+  const [stream, setStream] = useState<StreamState | null>(null);
+  const refresherRef = useRef<Refresher | null>(null);
   // Owner ids we've already tried to resolve (so nameless owners aren't re-queried).
   const ownerTriedRef = useRef<Set<string>>(new Set());
   /** Ends the name lookups of the contract/network that is being left. */
@@ -101,25 +107,32 @@ export function useQaData(config: AppConfig | null): UseQaDataResult {
   autoRefreshRef.current = autoRefresh;
 
   useEffect(() => {
-    if (!store || !ready) return;
-    const poller = createPoller({
-      poll: (cancelled) => store.poll(cancelled),
+    if (!store || !ready || !config) return;
+    const refresher = createRefresher({
+      store,
+      openEvents: isDemoContract(config.contractId)
+        ? undefined
+        : (sessions, from, signal) => openQaEvents(config, sessions, from, { signal }),
       isVisible: () => document.visibilityState === 'visible',
+      onStream: setStream,
     });
-    pollerRef.current = poller;
-    poller.setEnabled(autoRefreshRef.current);
-    const onVisibility = () => poller.visibilityChanged();
+    refresherRef.current = refresher;
+    refresher.setEnabled(autoRefreshRef.current);
+    const onVisibility = () => refresher.visibilityChanged();
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
-      poller.dispose();
-      pollerRef.current = null;
+      refresher.dispose();
+      refresherRef.current = null;
+      setStream(null);
     };
+    // A store belongs to one config.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store, ready]);
 
   const setAutoRefresh = useCallback((on: boolean) => {
     setAutoRefreshState(on);
-    pollerRef.current?.setEnabled(on);
+    refresherRef.current?.setEnabled(on);
     try {
       localStorage.setItem(AUTO_REFRESH_LS_KEY, on ? 'on' : 'off');
     } catch {
@@ -185,5 +198,6 @@ export function useQaData(config: AppConfig | null): UseQaDataResult {
     ownerNames,
     autoRefresh,
     setAutoRefresh,
+    stream,
   };
 }
