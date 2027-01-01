@@ -1010,6 +1010,13 @@ button {
   color: var(--pass);
 }
 
+@media (max-width: 560px) {
+  .refresh-mode {
+    order: 1;
+    width: 100%;
+  }
+}
+
 /* Active runs */
 .active-runs {
   margin-bottom: 24px;
