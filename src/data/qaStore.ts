@@ -77,6 +77,8 @@ export interface QaStore {
   /** An automatic poll passes `cancel`; once it aborts, the poll reads nothing
    *  more and resolves to 'skipped'. */
   poll: (cancel?: AbortSignal) => Promise<void | 'skipped'>;
+  /** The list of admins changed: the next poll reads it, whatever its age. */
+  adminsChanged: () => void;
   /** Full scan of all runs and the catalog; resolves to the number of new runs. */
   reconcile: () => Promise<number>;
   refreshTest: (testId: string, app?: string) => Promise<void>;
@@ -102,6 +104,14 @@ export function runsLoaded(
     writer.from <= session.startedAt &&
     writer.watermark >= upTo
   );
+}
+
+/** Block time up to which every known writer's runs, and the sessions, have
+ *  been read: what was written later may not be shown yet. */
+export function readThrough({ coverage, sessionsSupported, chainNow }: QaState): number {
+  const times = [...coverage.values()].map((writer) => writer.watermark);
+  if (sessionsSupported) times.push(chainNow ?? 0);
+  return times.length > 0 ? Math.min(...times) : 0;
 }
 
 const INITIAL: QaState = {
@@ -444,6 +454,10 @@ export function createQaStore(source: QaSource, now: () => number = Date.now): Q
           throw err;
         }
       });
+    },
+
+    adminsChanged() {
+      adminsReadAt = undefined;
     },
 
     reconcile() {

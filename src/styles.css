@@ -1002,6 +1002,14 @@ button {
   cursor: pointer;
 }
 
+.refresh-mode {
+  margin-left: auto;
+}
+
+.refresh-mode.live {
+  color: var(--pass);
+}
+
 /* Active runs */
 .active-runs {
   margin-bottom: 24px;

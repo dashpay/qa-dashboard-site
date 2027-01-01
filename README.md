@@ -87,6 +87,7 @@ Copy that `contractId` into whichever layer fits:
 - `?view=timeline&range=7d` — open the timeline on a period (`6mo`, `30d`, `7d`,
   `3d` or `1d`).
 - `?contract=<base58>&network=testnet` — point at a specific contract.
+- `?contract=<base58>&network=devnet&devnet=<name>`: the same on a devnet.
 - `?test=CORE-05&app=SwiftExampleApp` — open that test's run-history drawer on
   load. Test ids repeat across apps; without `&app=` the app last viewed is used.
 
@@ -157,12 +158,27 @@ no session UI. The rules live in
 ### Staying current
 
 While the page is visible it polls every 30 s: sessions, then each known
-recorder's runs since that recorder's own watermark. Failures back off to 60, 120
-and 300 s and keep the data already shown. Once an hour, and on **Refresh**, it
-scans all runs and the test catalog again. Runs are only ever added, never
-removed. **Auto-refresh** can be switched off; the choice is remembered.
-Hiding the page or switching it off also cancels an automatic poll that is still
-reading or waiting for its turn; a manual refresh carries on.
+recorder's runs since that recorder's own watermark.
+
+From Platform 5.2 (protocol version 16) nodes also stream committed changes. The
+dashboard follows the contract's `testRun`, `testSession` and `admin` documents,
+and a change makes it poll at once, at most every 10 s. The stream only says when
+to read: everything shown still comes from a proved read, which is repeated when
+the node that answers is behind the change. While the stream is live the timer
+slows to 2 minutes. It stays on because a node can leave a change out without a
+trace, and because a lease runs out without any change. Whenever the stream
+cannot be relied on, polling is back at 30 s. The line above the results shows
+which of the two is running, and why.
+
+The SDK mends a broken stream itself. When it gives up, the dashboard opens a new
+one from the block after the last one delivered, or from the current block when
+that one cannot be read any more, and polls once it is live to close the gap.
+
+Failures of a poll back off to 60, 120 and 300 s and keep the data already shown.
+Once an hour, and on **Refresh**, it scans all runs and the test catalog again.
+Runs are only ever added, never removed. **Auto-refresh** can be switched off; the choice is remembered.
+Hiding the page or switching it off ends the stream, and cancels an automatic
+poll that is still reading or waiting for its turn; a manual refresh carries on.
 
 All reads share a budget of 100 requests a minute, under the gateway's limit of
 150; a larger scan takes longer rather than being cut short. A document or
@@ -264,6 +280,7 @@ src/
     client.ts            # Evo SDK connection (trusted, memoised per network)
     documents.ts         # fetch cases / runs / sessions / admins (+ demo short-circuit)
     scan.ts              # paging rules for complete reads
+    events.ts            # the contract's committed changes, as a stream
     deadline.ts          # deadline, reissue and cancellation of a read
     pacer.ts             # the shared request budget
     normalize.ts         # raw Platform docs → typed model (tolerant)
@@ -274,7 +291,9 @@ src/
     sessions.ts          # scope, lease, progress and claims (pure)
     qaStore.ts           # loaded data and how it is kept current
     poller.ts            # visibility-aware polling with backoff
-    useQaData.ts         # React hook over the store and poller
+    stream.ts            # one event stream kept open, and whether it is live
+    refresher.ts         # the stream tells the poller when to read
+    useQaData.ts         # React hook over the store and refresher
     demo.ts              # bundled demo dataset (?demo=1)
   components/            # SummaryCounts, StatusMatrix, Filters, TestList, RunHistory, …
   features/submit-run/   # future write feature — stub only, never imported by reads

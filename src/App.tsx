@@ -35,6 +35,7 @@ import { FilterBar } from './components/Filters';
 import { TestList } from './components/TestList';
 import { RunHistory } from './components/RunHistory';
 import { SettingsPanel } from './components/SettingsPanel';
+import { RefreshMode } from './components/RefreshMode';
 
 const APP_LS_KEY = 'qa-dashboard.lastApp';
 
@@ -128,6 +129,7 @@ export default function App() {
     ownerNames,
     autoRefresh,
     setAutoRefresh,
+    stream,
   } = useQaData(config);
 
   const onView = useCallback((next: View) => {
@@ -404,6 +406,7 @@ export default function App() {
                     : `Last updated ${new Date(updatedAt).toLocaleTimeString()}`}
                   {refreshFailed && <strong className="sync-failed"> · refresh failed</strong>}
                 </span>
+                {autoRefresh && stream && <RefreshMode stream={stream} />}
                 <label className="switch">
                   <input
                     type="checkbox"
